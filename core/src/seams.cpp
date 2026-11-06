@@ -32,9 +32,27 @@ struct View {
   }
 };
 
+// Linear -> sRGB through a table (the seam cost evaluates this millions of times).
+struct SrgbLut {
+  float t[4097];
+  SrgbLut() {
+    for (int i = 0; i <= 4096; ++i) t[i] = linearToSrgb(i / 4096.0f);
+  }
+  float operator()(float v) const {
+    if (v <= 0) return 0;
+    if (v >= 1) return 1;
+    return t[(int)(v * 4096.0f + 0.5f)];
+  }
+};
+const SrgbLut& srgbLut() {
+  static SrgbLut l;
+  return l;
+}
+
 inline float srgbDiff(const float* a, const float* b) {
+  const SrgbLut& L = srgbLut();
   float s = 0;
-  for (int c = 0; c < 3; ++c) s += std::abs(linearToSrgb(a[c]) - linearToSrgb(b[c]));
+  for (int c = 0; c < 3; ++c) s += std::abs(L(a[c]) - L(b[c]));
   return s;
 }
 
@@ -72,7 +90,7 @@ cv::Mat findSeams(const std::vector<const Warped*>& frames, const Canvas& c, boo
   }
   if (!graphCut) return labels;
 
-  if (bandPx <= 0) bandPx = std::max(8, W / 48);
+  if (bandPx <= 0) bandPx = std::max(8, W / 80);
   auto nb = [&](int x, int y, int k, int& nx, int& ny) {
     static const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
     nx = x + dx[k];
@@ -188,8 +206,9 @@ cv::Mat findSeams(const std::vector<const Warped*>& frames, const Canvas& c, boo
         const float* vb2 = B.w->img.ptr<float>(by) + 3 * bx2;
         float ga[3], gb[3];
         for (int ch = 0; ch < 3; ++ch) {
-          ga[ch] = linearToSrgb(va2[ch]) - linearToSrgb(va[ch]);
-          gb[ch] = linearToSrgb(vb2[ch]) - linearToSrgb(vb[ch]);
+          const SrgbLut& L = srgbLut();
+          ga[ch] = L(va2[ch]) - L(va[ch]);
+          gb[ch] = L(vb2[ch]) - L(vb[ch]);
         }
         d += 0.5f * (std::abs(ga[0] - gb[0]) + std::abs(ga[1] - gb[1]) + std::abs(ga[2] - gb[2]));
       }

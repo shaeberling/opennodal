@@ -113,24 +113,54 @@ Warped warpFrame(const cv::Mat& src8, const Canvas& c, const WarpParams& p, cons
         float* py = my.ptr<float>(y);
         uint8_t* m = w.mask.ptr<uint8_t>(tr.y + y) + tr.x;
         float* ed = withEdgeDist ? w.edgeDist.ptr<float>(tr.y + y) + tr.x : nullptr;
-        for (int x = 0; x < tr.width; ++x) {
-          int cx = roi.x + tr.x + x, cy = roi.y + tr.y + y;
-          Vec3 d = c.dir(cx, cy);
-          double u, v;
-          bool ok = p.K.project(Rt * d, u, v) && u >= -margin && v >= -margin &&
-                    u <= ss.width - 1 + margin && v <= ss.height - 1 + margin;
-          if (!ok) {
-            px[x] = -100;
-            py[x] = -100;
-            m[x] = 0;
-            if (ed) ed[x] = 0;
-            continue;
+        // Exact projection every kStep pixels, linear in between: the mapping is
+        // smooth at this scale (sub-0.01 px error) and this loop dominated the warp.
+        const int kStep = 4;
+        const int cy = roi.y + tr.y + y;
+        auto exact = [&](int x, double& u, double& v) {
+          Vec3 d = c.dir(roi.x + tr.x + x, cy);
+          return p.K.project(Rt * d, u, v);
+        };
+        double u0 = 0, v0 = 0, u1 = 0, v1 = 0;
+        bool ok0 = exact(0, u0, v0), ok1 = false;
+        for (int x0 = 0; x0 < tr.width; x0 += kStep) {
+          int x1 = std::min(x0 + kStep, tr.width - 1);
+          if (x1 > x0) ok1 = exact(x1, u1, v1);
+          bool interp = ok0 && ok1 && x1 > x0 && std::abs(u1 - u0) < 4 * kStep * 8 && std::abs(v1 - v0) < 4 * kStep * 8;
+          int xe = (x1 == tr.width - 1) ? x1 + 1 : x1;
+          for (int x = x0; x < xe; ++x) {
+            double u, v;
+            bool ok;
+            if (x == x0) {
+              ok = ok0;
+              u = u0;
+              v = v0;
+            } else if (interp) {
+              double a = (double)(x - x0) / (x1 - x0);
+              u = u0 + a * (u1 - u0);
+              v = v0 + a * (v1 - v0);
+              ok = true;
+            } else {
+              ok = exact(x, u, v);
+            }
+            ok = ok && u >= -margin && v >= -margin && u <= ss.width - 1 + margin && v <= ss.height - 1 + margin;
+            if (!ok) {
+              // Inside the image, so remap stays on its fast path; masked out below.
+              px[x] = 1;
+              py[x] = 1;
+              m[x] = 0;
+              if (ed) ed[x] = 0;
+              continue;
+            }
+            px[x] = (float)u;
+            py[x] = (float)v;
+            double e = std::min(std::min(u + 0.5, ss.width - 0.5 - u), std::min(v + 0.5, ss.height - 0.5 - v));
+            m[x] = e > p.edgeFeather ? 255 : 0;
+            if (ed) ed[x] = (float)e;
           }
-          px[x] = (float)u;
-          py[x] = (float)v;
-          double e = std::min(std::min(u + 0.5, ss.width - 0.5 - u), std::min(v + 0.5, ss.height - 0.5 - v));
-          m[x] = e > p.edgeFeather ? 255 : 0;
-          if (ed) ed[x] = (float)e;
+          u0 = u1;
+          v0 = v1;
+          ok0 = ok1;
         }
       }
       cv::remap(src8, out, mx, my, p.cubic ? cv::INTER_CUBIC : cv::INTER_LINEAR, cv::BORDER_REPLICATE);
@@ -141,8 +171,9 @@ Warped warpFrame(const cv::Mat& src8, const Canvas& c, const WarpParams& p, cons
         float* d = enc16 ? nullptr : w.img.ptr<float>(tr.y + y) + 3 * tr.x;
         short* d16 = enc16 ? w.img.ptr<short>(tr.y + y) + 3 * tr.x : nullptr;
         float* rr = withR2 ? w.r2.ptr<float>(tr.y + y) + tr.x : nullptr;
+        const uint8_t* mm = w.mask.ptr<uint8_t>(tr.y + y) + tr.x;
         for (int x = 0; x < tr.width; ++x) {
-          if (px[x] < -50) {
+          if (!mm[x] && (px[x] == 1 && py[x] == 1)) {
             if (d) d[3 * x] = d[3 * x + 1] = d[3 * x + 2] = 0;
             else d16[3 * x] = d16[3 * x + 1] = d16[3 * x + 2] = 0;
             if (rr) rr[x] = 0;
