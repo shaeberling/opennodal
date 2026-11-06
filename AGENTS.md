@@ -1,0 +1,94 @@
+# Working in this repository
+
+OpenSphere: guided 360° capture and on-device stitching. A C++ core, a Kotlin Multiplatform
+module holding the whole app, and two thin hosts. `shared/commonMain` is where nearly everything
+in the app lives — if a change can go there, it should.
+
+| Where | What |
+| --- | --- |
+| `core/` | the C++17 stitching core and its C API (`core/include/opensphere/opensphere.h`), desktop CLI and tests — see `docs/CORE.md` |
+| `shared/commonMain` | the app: every screen, capture guidance, sessions, the stitch job — see `docs/APP.md` |
+| `shared/androidMain`, `shared/iosMain` | only what a platform alone can answer: camera, sensors, files, gallery, background work |
+| `app/` | the Android host: an Application, one activity, and the CMake that builds the core + JNI |
+| `iosApp/` | the iOS host: a window and `MainViewController()` |
+| `docs/SESSION-FORMAT.md` | the contract between capture and stitching: frames, conventions, session.json, report.json |
+
+## First-time setup
+
+```sh
+scripts/fetch-deps.sh                 # Eigen (header-only, not checked in)
+scripts/build-opencv.sh all           # OpenCV static libs: android-arm64-v8a, ios-arm64, iossim-arm64
+scripts/fetch-testdata.sh             # CC0 test panoramas, incl. the simulated camera's scene
+```
+
+The desktop core links Homebrew's `opencv@4`. Android is arm64-v8a only because that is the only
+Android OpenCV built; add `android-x86_64` to the script and to `abiFilters` together.
+
+## The version number
+
+Set it in `gradle.properties` (`opensphereVersionName`, `opensphereVersionCode`) and nowhere
+else. Android's manifest reads it, `:shared:generateBuildVersion` writes `BuildVersion.kt`, and an
+Xcode build phase stamps a copy of `iosApp/OpenSphere/Info.plist` from it.
+
+## Building and checking
+
+The fast loop:
+
+```sh
+./gradlew :shared:iosSimulatorArm64Test :shared:compileAndroidMain
+```
+
+`commonTest` runs on the iOS simulator only (no JVM host tests are configured), so keep the
+Android framework out of it. `iosTest/CoreBindingTest` calls the real core through cinterop.
+
+Android, end to end on the emulator:
+
+```sh
+./gradlew :app:assembleDebug
+~/Library/Android/sdk/emulator/emulator -avd yolo_test -memory 4096 -camera-back virtualscene -gpu host &
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -S -n com.saschah.opensphere/.MainActivity --ez autopilot true
+adb exec-out screencap -p > shot.png
+adb shell run-as com.saschah.opensphere ls files/sessions
+```
+
+iOS, end to end on the simulator:
+
+```sh
+xcodebuild -project iosApp/OpenSphere.xcodeproj -scheme OpenSphere \
+  -destination 'platform=iOS Simulator,name=iPhone Duo' -derivedDataPath build/ios-dd build
+xcrun simctl install booted build/ios-dd/Build/Products/Debug-iphonesimulator/OpenSphere.app
+xcrun simctl privacy booted grant photos-add com.saschah.opensphere
+xcrun simctl launch --terminate-running-process booted com.saschah.opensphere --autopilot
+xcrun simctl io booted screenshot --display=1 shot.png
+xcrun simctl get_app_container booted com.saschah.opensphere data   # sessions are in Documents/sessions
+```
+
+The autopilot run takes about 40 s on either: 26 simulated frames, a 2048-wide preview stitch,
+the 8192-wide stitch, the viewer, and a save to the gallery.
+
+## Things that are easy to lose and hard to diagnose
+
+- **`core/src/features.h` vs Bionic.** libc++'s `<__config>` includes `<features.h>`; with
+  `core/src` on the `-I` path the core's own header wins and every C++ header in the Android
+  build fails with `unknown type name '_LIBCPP_BEGIN_NAMESPACE_STD'`.
+  `app/src/main/cpp/CMakeLists.txt` moves `core/src` to `-iquote`. Desktop and iOS never see it.
+- **JNI progress comes from worker threads.** The core may call the progress callback from a
+  thread other than the one in `os_stitch`; `jni.cpp` keeps a global ref to the sink and attaches
+  the thread for the call. Using the caller's `JNIEnv` there aborts the VM ("making JNI calls
+  without being attached").
+- **NSLog and Kotlin varargs.** `NSLog("%@", kotlinString)` segfaults: Kotlin strings are not
+  bridged through C varargs. `Platform.log` passes the escaped message as the format.
+- **Homographies keep w positive.** The renderer clips w < 0. `homographyMatrix` scales by a
+  positive number only; dividing by h22 (negative for the up cube face) made a whole face vanish.
+- **The camera preview is a SurfaceView** (`PreviewView` PERFORMANCE mode). The TextureView
+  (COMPATIBLE) preview stayed black on the emulator even though stills were fine.
+- **Foreground service type.** targetSdk 36 refuses a typeless foreground service; `StitchService`
+  starts as `mediaProcessing` (API 35+) or `dataSync`, both declared in the manifest.
+- **"iPhone Duo" has two displays.** `simctl io screenshot` without `--display=1` saves black.
+- **The emulator's pose cannot be set from the console.** `adb emu sensor set` overrides one
+  sensor's value without moving the physical model, so GAME_ROTATION_VECTOR stays put; the
+  simulated camera (or the *Shoot* button) is how to capture there.
+- **iOS needs `NSMotionUsageDescription`** or the system ends the app on the first CoreMotion
+  reading, and `CADisableMinimumFrameDurationOnPhone` or Compose throws at start-up. The window is
+  made by `SceneDelegate` (iOS 27 SDK traps without scene lifecycle).

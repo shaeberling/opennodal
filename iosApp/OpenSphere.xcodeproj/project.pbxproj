@@ -1,0 +1,303 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		B1000001000000000000001 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000002000000000000001 /* main.swift */; };
+		B1000001000000000000002 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000002000000000000002 /* AppDelegate.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		B1000002000000000000001 /* main.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = main.swift; sourceTree = "<group>"; };
+		B1000002000000000000002 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		B1000002000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		B1000002000000000000006 /* OpenSphere.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenSphere.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		B1000003000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		B1000004000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				B1000004000000000000002 /* OpenSphere */,
+				B1000004000000000000003 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		B1000004000000000000002 /* OpenSphere */ = {
+			isa = PBXGroup;
+			children = (
+				B1000002000000000000001 /* main.swift */,
+				B1000002000000000000002 /* AppDelegate.swift */,
+				B1000002000000000000005 /* Info.plist */,
+			);
+			path = OpenSphere;
+			sourceTree = "<group>";
+		};
+		B1000004000000000000003 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B1000002000000000000006 /* OpenSphere.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		B1000005000000000000001 /* OpenSphere */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B1000006000000000000002 /* Build configuration list for PBXNativeTarget "OpenSphere" */;
+			buildPhases = (
+				B1000007000000000000002 /* Write the version into the Info.plist */,
+				B1000007000000000000001 /* Build the shared framework */,
+				B1000008000000000000001 /* Sources */,
+				B1000003000000000000001 /* Frameworks */,
+				B1000007000000000000003 /* Copy the simulated-camera scene */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = OpenSphere;
+			productName = OpenSphere;
+			productReference = B1000002000000000000006 /* OpenSphere.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		B100000A000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					B1000005000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = B1000006000000000000001 /* Build configuration list for PBXProject "OpenSphere" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = B1000004000000000000001;
+			productRefGroup = B1000004000000000000003 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				B1000005000000000000001 /* OpenSphere */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		B1000007000000000000001 /* Build the shared framework */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build the shared framework";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# Everything the app draws comes from here. Gradle builds the framework (and,\n# through it, the C++ core for this SDK) for whatever Xcode is building, copies\n# it into the app and signs it.\ncd \"$SRCROOT/..\"\n./gradlew --quiet :shared:embedAndSignAppleFrameworkForXcode\n";
+		};
+		B1000007000000000000002 /* Write the version into the Info.plist */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/OpenSphere/Info.plist",
+				"$(SRCROOT)/../gradle.properties",
+			);
+			name = "Write the version into the Info.plist";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(TARGET_TEMP_DIR)/Info.plist",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# The version comes from gradle.properties, like Android's. This writes the\n# copy Xcode processes (INFOPLIST_FILE points at it); declaring it as this\n# phase's output is what orders the two. See AGENTS.md.\nset -e\ncd \"$SRCROOT/..\"\nNAME=$(sed -n 's/^opensphereVersionName=//p' gradle.properties)\nCODE=$(sed -n 's/^opensphereVersionCode=//p' gradle.properties)\nOUT=\"$SCRIPT_OUTPUT_FILE_0\"\nmkdir -p \"$(dirname \"$OUT\")\"\ncp \"$SRCROOT/OpenSphere/Info.plist\" \"$OUT\"\nchmod u+w \"$OUT\"\n/usr/libexec/PlistBuddy -c \"Set :CFBundleShortVersionString $NAME\" \"$OUT\"\n/usr/libexec/PlistBuddy -c \"Set :CFBundleVersion $CODE\" \"$OUT\"\necho \"note: version $NAME ($CODE), from gradle.properties\"\n";
+		};
+		B1000007000000000000003 /* Copy the simulated-camera scene */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Copy the simulated-camera scene";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "# The simulated camera's scene (scripts/fetch-testdata.sh downloads it; it is\n# not in git). Without it the app runs and says the scene is missing.\nSRC=\"$SRCROOT/../testdata/scenes/sim_scene_4k.jpg\"\nif [ -f \"$SRC\" ]; then\n  cp \"$SRC\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/sim_scene_4k.jpg\"\nelse\n  echo \"warning: $SRC missing; run scripts/fetch-testdata.sh for the simulated camera\"\nfi\n";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		B1000008000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B1000001000000000000002 /* AppDelegate.swift in Sources */,
+				B1000001000000000000001 /* main.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		B100000B000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		B100000B000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 5.0;
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		B100000B000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 9597G999HW;
+				ENABLE_PREVIEWS = NO;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "$(TARGET_TEMP_DIR)/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					Shared,
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.saschah.opensphere;
+				PRODUCT_NAME = OpenSphere;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		B100000B000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = 9597G999HW;
+				ENABLE_PREVIEWS = NO;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
+				);
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = "$(TARGET_TEMP_DIR)/Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-framework",
+					Shared,
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.saschah.opensphere;
+				PRODUCT_NAME = OpenSphere;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		B1000006000000000000001 /* Build configuration list for PBXProject "OpenSphere" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B100000B000000000000001 /* Debug */,
+				B100000B000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B1000006000000000000002 /* Build configuration list for PBXNativeTarget "OpenSphere" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				B100000B000000000000003 /* Debug */,
+				B100000B000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = B100000A000000000000001 /* Project object */;
+}

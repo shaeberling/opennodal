@@ -1,0 +1,88 @@
+package com.saschah.opensphere.core
+
+import com.saschah.opensphere.math.Quaternion
+
+/** Called from native code during os_stitch (see app/src/main/cpp/jni.cpp). */
+interface ProgressSink {
+    fun onProgress(fraction: Double, stage: String): Boolean
+    fun onReport(json: String)
+}
+
+/**
+ * The JNI surface. The library is built by the app module from core/ plus
+ * app/src/main/cpp/jni.cpp; the function names there follow this class.
+ */
+object AndroidNativeCore {
+    init {
+        System.loadLibrary("opensphere_jni")
+    }
+
+    @JvmStatic external fun version(): String
+    @JvmStatic external fun planTargets(hfov: Double, vfov: Double, overlap: Double, zenith: Int, nadir: Int): DoubleArray
+    @JvmStatic external fun stitch(
+        sessionDir: String, outputPath: String, opts: IntArray,
+        software: String?, debugDir: String?, sink: ProgressSink?,
+    ): Int
+    @JvmStatic external fun prepareFrame(path: String, width: Int, height: Int, numThreads: Int): Int
+    @JvmStatic external fun simOpen(path: String, width: Int, height: Int, hfov: Double, vignetting: Double, noise: Double, quality: Int): Long
+    @JvmStatic external fun simClose(handle: Long)
+    @JvmStatic external fun simRenderRgba(handle: Long, q: DoubleArray, exposure: Double, width: Int, height: Int, out: ByteArray): Int
+    @JvmStatic external fun simCaptureJpeg(handle: Long, q: DoubleArray, exposure: Double, path: String): Int
+    @JvmStatic external fun equirectToCube(path: String, faceSize: Int, prefix: String): Int
+}
+
+private object JniStitchCore : StitchCore {
+    override val version: String by lazy { AndroidNativeCore.version() }
+
+    override fun planTargets(hfovDeg: Double, vfovDeg: Double, overlap: Double, zenithShots: Int, nadirShots: Int): List<PlanTarget> {
+        val flat = AndroidNativeCore.planTargets(hfovDeg, vfovDeg, overlap, zenithShots, nadirShots)
+        return (0 until flat.size / 4).map { i ->
+            PlanTarget(flat[4 * i], flat[4 * i + 1], flat[4 * i + 2].toInt(), flat[4 * i + 3].toInt())
+        }
+    }
+
+    override fun stitch(
+        sessionDir: String, outputPath: String, options: StitchOptions,
+        progress: (Double, String) -> Boolean,
+    ): StitchOutcome {
+        var report = ""
+        val sink = object : ProgressSink {
+            override fun onProgress(fraction: Double, stage: String) = progress(fraction, stage)
+            override fun onReport(json: String) {
+                report = json
+            }
+        }
+        val code = AndroidNativeCore.stitch(sessionDir, outputPath, options.toIntArray(), options.software, options.debugDir, sink)
+        return StitchOutcome(code, report)
+    }
+
+    override fun prepareFrame(framePath: String, width: Int, height: Int, numThreads: Int) =
+        AndroidNativeCore.prepareFrame(framePath, width, height, numThreads)
+
+    override fun openSim(scenePath: String, options: SimOptions): SimScene? {
+        val h = AndroidNativeCore.simOpen(
+            scenePath, options.width, options.height, options.hfovDeg,
+            options.vignetting, options.noiseSigma, options.jpegQuality,
+        )
+        if (h == 0L) return null
+        return object : SimScene {
+            private var handle = h
+            override val options = options
+            override fun renderRgba(q: Quaternion, exposure: Double, width: Int, height: Int, out: ByteArray) =
+                if (handle == 0L) OS_ERR_ARGS else AndroidNativeCore.simRenderRgba(handle, q.toArray(), exposure, width, height, out)
+
+            override fun captureJpeg(q: Quaternion, exposure: Double, path: String) =
+                if (handle == 0L) OS_ERR_ARGS else AndroidNativeCore.simCaptureJpeg(handle, q.toArray(), exposure, path)
+
+            override fun close() {
+                if (handle != 0L) AndroidNativeCore.simClose(handle)
+                handle = 0L
+            }
+        }
+    }
+
+    override fun equirectToCube(equirectPath: String, faceSize: Int, outPrefix: String) =
+        AndroidNativeCore.equirectToCube(equirectPath, faceSize, outPrefix)
+}
+
+actual fun platformStitchCore(): StitchCore = JniStitchCore

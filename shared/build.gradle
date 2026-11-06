@@ -1,0 +1,182 @@
+// The shared Kotlin Multiplatform module: the whole app — every screen, capture
+// guidance, sessions, the stitch job — for both hosts.
+//
+// com.android.kotlin.multiplatform.library rather than com.android.library:
+// since AGP 9 the ordinary library plugin cannot share a module with KMP.
+plugins {
+    id 'org.jetbrains.kotlin.multiplatform'
+    id 'com.android.kotlin.multiplatform.library'
+    id 'org.jetbrains.kotlin.plugin.compose'
+    id 'org.jetbrains.compose'
+    id 'org.jetbrains.kotlin.plugin.serialization'
+}
+
+repositories {
+    google()
+    mavenCentral()
+}
+
+// ---------------------------------------------------------------------------
+// The stitching core, built for iOS.
+//
+// Android builds core/ through the app module's externalNativeBuild. iOS has
+// no equivalent, so CMake is driven directly, once per Kotlin target, into a
+// directory derived from the target name so cinterop can be pointed at it
+// without resolving task outputs at configuration time. core/CMakeLists.txt
+// merges the core with OpenCV's archives into libopensphere_all.a, which is the
+// one archive the .def names.
+// ---------------------------------------------------------------------------
+
+def coreSrcDir = rootProject.file('core')
+def iosMinVersion = '16.0'
+
+def iosTargets = [
+        iosArm64         : [sdk: 'iphoneos', arch: 'arm64', opencv: 'ios-arm64'],
+        iosSimulatorArm64: [sdk: 'iphonesimulator', arch: 'arm64', opencv: 'iossim-arm64'],
+]
+
+def coreLibDir = { String targetName ->
+    layout.buildDirectory.dir("ios-core/$targetName").get().asFile
+}
+
+def registerCoreBuild = { String targetName, Map spec ->
+    def outputDir = coreLibDir(targetName)
+    def opencvDir = rootProject.file("third_party/opencv/${spec.opencv}")
+    return tasks.register("buildIosCore${targetName.capitalize()}") {
+        description = "Builds the OpenSphere core for ${spec.sdk}/${spec.arch}."
+        inputs.dir(new File(coreSrcDir, 'src')).withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.dir(new File(coreSrcDir, 'include')).withPathSensitivity(PathSensitivity.RELATIVE)
+        inputs.file(new File(coreSrcDir, 'CMakeLists.txt')).withPathSensitivity(PathSensitivity.RELATIVE)
+        outputs.file(new File(outputDir, 'libopensphere_all.a'))
+        doFirst {
+            if (!new File(opencvDir, 'lib').exists()) {
+                throw new GradleException("OpenCV for ${spec.opencv} is missing: run scripts/build-opencv.sh ${spec.opencv}")
+            }
+        }
+        doLast {
+            outputDir.mkdirs()
+            def runCmake = { List<String> args ->
+                providers.exec { commandLine(['cmake'] + args) }.result.get().assertNormalExitValue()
+            }
+            runCmake([
+                    '-S', coreSrcDir.absolutePath,
+                    '-B', outputDir.absolutePath,
+                    '-G', 'Ninja',
+                    '-DCMAKE_SYSTEM_NAME=iOS',
+                    "-DCMAKE_OSX_ARCHITECTURES=${spec.arch}".toString(),
+                    "-DCMAKE_OSX_SYSROOT=${spec.sdk}".toString(),
+                    "-DCMAKE_OSX_DEPLOYMENT_TARGET=$iosMinVersion".toString(),
+                    "-DOPENSPHERE_OPENCV_DIR=${opencvDir.absolutePath}".toString(),
+                    '-DCMAKE_BUILD_TYPE=Release',
+            ])
+            runCmake(['--build', outputDir.absolutePath, '--parallel'])
+        }
+    }
+}
+
+def coreBuilds = iosTargets.collectEntries { name, spec ->
+    [(name): registerCoreBuild(name, spec)]
+}
+
+// The version, as a constant the shared code can read; gradle.properties stays
+// the only place it is written.
+def generateBuildVersion = tasks.register('generateBuildVersion') {
+    def outputDir = layout.buildDirectory.dir('generated/version')
+    def name = providers.gradleProperty('opensphereVersionName')
+    def code = providers.gradleProperty('opensphereVersionCode')
+    inputs.property('versionName', name)
+    inputs.property('versionCode', code)
+    outputs.dir(outputDir)
+    doLast {
+        def file = outputDir.get().file('com/saschah/opensphere/BuildVersion.kt').asFile
+        file.parentFile.mkdirs()
+        file.text = """// Generated from gradle.properties. Do not edit.
+package com.saschah.opensphere
+
+const val VERSION_NAME = "${name.get()}"
+const val VERSION_CODE = ${code.get()}
+"""
+    }
+}
+
+tasks.withType(AbstractTestTask).configureEach {
+    testLogging {
+        events 'passed', 'failed', 'skipped'
+        exceptionFormat 'full'
+    }
+}
+
+kotlin {
+    androidLibrary {
+        namespace = 'com.saschah.opensphere.shared'
+        compileSdk = 37
+        minSdk = 26
+    }
+
+    iosArm64 { binaries.framework { baseName = 'Shared' } }
+    iosSimulatorArm64 { binaries.framework { baseName = 'Shared' } }
+
+    targets.withType(org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget).configureEach { target ->
+        def coreBuild = coreBuilds[target.name]
+        if (coreBuild == null) {
+            return
+        }
+        def libDir = coreLibDir(target.name).absolutePath
+        target.compilations.named('main') {
+            cinterops.register('opensphere') {
+                definitionFile = file('src/nativeInterop/cinterop/opensphere.def')
+                includeDirs.allHeaders(new File(coreSrcDir, 'include'))
+                extraOpts('-libraryPath', libDir)
+            }
+        }
+        // cinterop copies the archive into the klib, so the archive is an input:
+        // tracking only the header, a change to the C++ alone would keep linking
+        // the old core.
+        tasks.named("cinteropOpensphere${target.name.capitalize()}") {
+            inputs.files(coreBuild).withPathSensitivity(PathSensitivity.NONE)
+        }
+        target.binaries.all {
+            // The core is C++ (OpenCV too); the archive cannot pull in libc++.
+            linkerOpts('-lc++')
+        }
+    }
+
+    sourceSets {
+        commonMain {
+            kotlin.srcDir(generateBuildVersion)
+            dependencies {
+                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0'
+                implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0'
+                api 'com.squareup.okio:okio:3.18.1'
+
+                implementation compose.runtime
+                implementation compose.foundation
+                implementation compose.ui
+                implementation compose.material3
+                implementation "org.jetbrains.compose.ui:ui-backhandler:" +
+                        org.jetbrains.compose.ComposeBuildConfig.composeVersion
+                implementation 'org.jetbrains.androidx.lifecycle:lifecycle-runtime-compose:2.9.6'
+            }
+        }
+        androidMain {
+            dependencies {
+                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0'
+                def camerax = '1.6.2'
+                implementation "androidx.camera:camera-core:$camerax"
+                implementation "androidx.camera:camera-camera2:$camerax"
+                implementation "androidx.camera:camera-lifecycle:$camerax"
+                implementation "androidx.camera:camera-view:$camerax"
+                implementation 'androidx.exifinterface:exifinterface:1.4.2'
+                implementation 'androidx.core:core:1.19.0'
+                implementation 'androidx.activity:activity-compose:1.12.0'
+            }
+        }
+        commonTest {
+            dependencies {
+                implementation kotlin('test')
+                implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0'
+                implementation 'com.squareup.okio:okio-fakefilesystem:3.18.1'
+            }
+        }
+    }
+}

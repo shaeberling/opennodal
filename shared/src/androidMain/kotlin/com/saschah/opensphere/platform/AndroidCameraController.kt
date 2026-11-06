@@ -1,0 +1,266 @@
+package com.saschah.opensphere.platform
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.CaptureResult
+import android.hardware.camera2.TotalCaptureResult
+import android.os.Build
+import android.util.Size
+import android.view.Surface
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.Camera2Interop
+import androidx.camera.camera2.interop.CaptureRequestOptions
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.Camera
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.common.util.concurrent.ListenableFuture
+import com.saschah.opensphere.math.Intrinsics
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.util.concurrent.Executors
+import kotlin.coroutines.resume
+import kotlin.math.abs
+import kotlin.math.sqrt
+
+/**
+ * The back wide camera through CameraX, with Camera2 interop for what CameraX
+ * does not expose: AE/AWB locks, stabilisation off, and the capture results
+ * (sensor timestamp, exposure time, ISO) every frame is tagged with.
+ *
+ * Preview and still capture both use 4:3, so the viewfinder shows the same field
+ * of view the frames have and the overlay's intrinsics fit both.
+ */
+@OptIn(ExperimentalCamera2Interop::class)
+class AndroidCameraController(private val context: Context) : CameraController {
+    override val isSimulated = false
+    private val specState = MutableStateFlow<CameraSpec?>(null)
+    override val spec: StateFlow<CameraSpec?> = specState
+
+    private var provider: ProcessCameraProvider? = null
+    private var camera: Camera? = null
+    private var imageCapture: ImageCapture? = null
+    private val executor = Executors.newSingleThreadExecutor()
+
+    private data class FrameMeta(val exposureNs: Long?, val iso: Int?)
+    private val results = object : LinkedHashMap<Long, FrameMeta>(256, 0.75f, false) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, FrameMeta>?) = size > 240
+    }
+
+    private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
+            val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
+            val meta = FrameMeta(result.get(CaptureResult.SENSOR_EXPOSURE_TIME), result.get(CaptureResult.SENSOR_SENSITIVITY))
+            synchronized(results) { results[ts] = meta }
+        }
+    }
+
+    @Composable
+    override fun Preview(modifier: Modifier) {
+        val owner = LocalLifecycleOwner.current
+        val view = remember {
+            PreviewView(context).apply {
+                scaleType = PreviewView.ScaleType.FIT_CENTER
+                implementationMode = PreviewView.ImplementationMode.PERFORMANCE
+            }
+        }
+        AndroidView(factory = { view }, modifier = modifier)
+        DisposableEffect(owner) {
+            bind(view, owner)
+            onDispose { provider?.unbindAll() }
+        }
+    }
+
+    @SuppressLint("RestrictedApi")
+    private fun bind(view: PreviewView, owner: LifecycleOwner) {
+        val future = ProcessCameraProvider.getInstance(context)
+        future.addListener({
+            val p = try {
+                future.get()
+            } catch (e: Exception) {
+                Platform.log("Camera", "no camera provider: $e")
+                return@addListener
+            }
+            provider = p
+            val selector = CameraSelector.DEFAULT_BACK_CAMERA
+            if (!p.hasCamera(selector)) {
+                Platform.log("Camera", "no back camera")
+                return@addListener
+            }
+            val aspect = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+            val previewBuilder = Preview.Builder()
+                .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build())
+                .setTargetRotation(Surface.ROTATION_0)
+            Camera2Interop.Extender(previewBuilder)
+                .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+                .setSessionCaptureCallback(captureCallback)
+            val preview = previewBuilder.build()
+            preview.surfaceProvider = view.surfaceProvider
+
+            val info = try {
+                p.getCameraInfo(selector)
+            } catch (e: Exception) {
+                null
+            }
+            val zsl = info?.isZslSupported == true
+            val captureBuilder = ImageCapture.Builder()
+                .setResolutionSelector(
+                    ResolutionSelector.Builder()
+                        .setAspectRatioStrategy(aspect)
+                        .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                        .build()
+                )
+                .setTargetRotation(Surface.ROTATION_0)
+                .setJpegQuality(95)
+                .setCaptureMode(if (zsl) ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            Camera2Interop.Extender(captureBuilder).setSessionCaptureCallback(captureCallback)
+            val ic = captureBuilder.build()
+            try {
+                p.unbindAll()
+                camera = p.bindToLifecycle(owner, selector, preview, ic)
+                imageCapture = ic
+                Platform.log("Camera", "bound; zsl=$zsl")
+                computeSpec()
+            } catch (e: Exception) {
+                Platform.log("Camera", "bind failed: $e")
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun computeSpec() {
+        val cam = camera ?: return
+        val ic = imageCapture ?: return
+        val c2 = Camera2CameraInfo.from(cam.cameraInfo)
+        val res = ic.resolutionInfo
+        val buffer: Size = res?.resolution ?: Size(4000, 3000)
+        val rotation = res?.rotationDegrees ?: 90
+        val (w, h) = if (rotation % 180 != 0) buffer.height to buffer.width else buffer.width to buffer.height
+        val portraitW = minOf(w, h)
+        val portraitH = maxOf(w, h)
+        val outLong = portraitH.toDouble()
+
+        val active = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        val physical = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val focalMm = c2.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull()?.toDouble()
+        val calib = if (Build.VERSION.SDK_INT >= 28) c2.getCameraCharacteristic(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION) else null
+        val tsSource = c2.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)
+
+        val activeLong = active?.let { maxOf(it.width(), it.height()).toDouble() }
+        var source: String
+        var f: Double? = null
+        if (calib != null && calib.size >= 2 && calib[0] > 0 && activeLong != null) {
+            f = calib[0] * outLong / activeLong
+            source = "lens_intrinsic_calibration"
+        } else {
+            source = "focal_length"
+        }
+        if (f == null && focalMm != null && physical != null) {
+            f = focalMm / maxOf(physical.width, physical.height) * outLong
+        }
+        if (f == null) {
+            f = portraitW / 2.0 / kotlin.math.tan(Math.toRadians(54.0) / 2)
+            source = "default_54deg"
+        }
+        val focal35 = if (focalMm != null && physical != null) {
+            focalMm * 43.27 / sqrt((physical.width * physical.width + physical.height * physical.height).toDouble())
+        } else null
+        val k = Intrinsics(portraitW, portraitH, f, portraitW / 2.0 - 0.5, portraitH / 2.0 - 0.5)
+        val ts = when (tsSource) {
+            CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME -> "realtime"
+            else -> "unknown"
+        }
+        Platform.log("Camera", "spec ${portraitW}x$portraitH f=$f ($source) hfov=${Math.toDegrees(k.hfovRad)} ts=$ts")
+        specState.value = CameraSpec(k, focalMm, focal35, source, ts)
+    }
+
+    override suspend fun lockForSession(adaptiveExposure: Boolean) {
+        val cam = camera ?: return
+        // Meter and focus on the centre (the user is at the horizon), keep the result.
+        val point = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(0.5f, 0.5f)
+        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB)
+            .disableAutoCancel()
+            .build()
+        withTimeoutOrNull(3000) { cam.cameraControl.startFocusAndMetering(action).await() }
+        val opts = CaptureRequestOptions.Builder()
+            .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, true)
+            .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+        if (!adaptiveExposure) opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
+        withTimeoutOrNull(2000) { Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(opts.build()).await() }
+        Platform.log("Camera", "locked focus/AWB" + if (adaptiveExposure) "" else "/AE")
+    }
+
+    override suspend fun capture(path: String): CapturedFrame {
+        val ic = imageCapture ?: return CapturedFrame(Platform.nowNs(), error = "camera not ready")
+        return suspendCancellableCoroutine { cont ->
+            ic.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    val ts = image.imageInfo.timestamp
+                    val frame = try {
+                        val buf = image.planes[0].buffer
+                        val bytes = ByteArray(buf.remaining())
+                        buf.get(bytes)
+                        File(path).writeBytes(bytes)
+                        val meta = synchronized(results) {
+                            results[ts] ?: results.entries.minByOrNull { abs(it.key - ts) }?.takeIf { abs(it.key - ts) < 20_000_000L }?.value
+                        }
+                        val exp = meta?.exposureNs
+                        CapturedFrame(ts + (exp ?: 0L) / 2, exp?.let { it / 1e9 }, meta?.iso?.toDouble())
+                    } catch (e: Exception) {
+                        CapturedFrame(ts, error = e.toString())
+                    } finally {
+                        image.close()
+                    }
+                    if (cont.isActive) cont.resume(frame)
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    if (cont.isActive) cont.resume(CapturedFrame(Platform.nowNs(), error = exception.message ?: "capture error"))
+                }
+            })
+        }
+    }
+
+    override fun release() {
+        try {
+            provider?.unbindAll()
+        } catch (e: Exception) {
+        }
+        executor.shutdown()
+    }
+}
+
+private suspend fun <T> ListenableFuture<T>.await(): T? = suspendCancellableCoroutine { cont ->
+    addListener({
+        val v = try {
+            get()
+        } catch (e: Exception) {
+            null
+        }
+        if (cont.isActive) cont.resume(v)
+    }, Runnable::run)
+}

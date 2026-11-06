@@ -1,0 +1,240 @@
+package com.saschah.opensphere.capture
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import com.saschah.opensphere.core.OS_OK
+import com.saschah.opensphere.core.SimScene
+import com.saschah.opensphere.core.StitchCore
+import com.saschah.opensphere.core.SimOptions
+import com.saschah.opensphere.math.DEG
+import com.saschah.opensphere.math.Intrinsics
+import com.saschah.opensphere.math.Quaternion
+import com.saschah.opensphere.math.cameraForYawPitch
+import com.saschah.opensphere.math.toRad
+import com.saschah.opensphere.math.worldFromDevice
+import com.saschah.opensphere.platform.CameraController
+import com.saschah.opensphere.platform.CameraSpec
+import com.saschah.opensphere.platform.CapturedFrame
+import com.saschah.opensphere.platform.OrientationSource
+import com.saschah.opensphere.platform.Platform
+import com.saschah.opensphere.platform.rgbaToImageBitmap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.random.Random
+
+/**
+ * A camera and an IMU inside a panorama: the core renders what a phone held at
+ * the current orientation would see (os_sim_*). Orientation comes from drag
+ * gestures, or from the [autopilot], which flies to each target in turn so a
+ * whole capture can run with nobody touching the screen.
+ *
+ * Both halves read the same orientation, so a frame and the pose it is tagged
+ * with agree exactly — unlike a real phone, which is the point of a reference.
+ */
+class SimulatedRig(
+    private val core: StitchCore,
+    scenePath: String?,
+    private val options: SimOptions = SimOptions(),
+) : CameraController, OrientationSource {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scene: SimScene? = scenePath?.let { core.openSim(it, options) }
+    val sceneMissing: Boolean get() = scene == null
+
+    // Yaw/pitch of the optical axis, radians; roll for jitter.
+    private var yaw = 0.0
+    private var pitch = 0.0
+    private val orientation = MutableStateFlow(poseOf(0.0, 0.0, 0.0))
+    private var lastSample: OrientationSample? = null
+    private var listener: ((OrientationSample) -> Unit)? = null
+    private var ticker: Job? = null
+    private var autopilotJob: Job? = null
+
+    override val isSimulated = true
+    override val available = true
+    override val northHeadingOfYDeg: Double? = 0.0
+
+    private val specState = MutableStateFlow<CameraSpec?>(
+        CameraSpec(
+            intrinsics = Intrinsics.fromHfov(options.width, options.height, options.hfovDeg),
+            intrinsicsSource = "simulated",
+            timestampSource = "simulated",
+        )
+    )
+    override val spec: StateFlow<CameraSpec?> = specState
+
+    private fun poseOf(yaw: Double, pitch: Double, roll: Double): Quaternion {
+        var r = cameraForYawPitch(yaw, pitch)
+        if (roll != 0.0) {
+            // Roll about the optical axis (camera z).
+            val c = cos(roll)
+            val s = kotlin.math.sin(roll)
+            val rz = com.saschah.opensphere.math.Mat3(doubleArrayOf(c, -s, 0.0, s, c, 0.0, 0.0, 0.0, 1.0))
+            r = r * rz
+        }
+        return worldFromDevice(r)
+    }
+
+    private fun setPose(yaw: Double, pitch: Double, roll: Double = 0.0) {
+        this.yaw = yaw
+        this.pitch = pitch.coerceIn(-PI / 2, PI / 2)
+        orientation.value = poseOf(this.yaw, this.pitch, roll)
+    }
+
+    // --- OrientationSource -------------------------------------------------
+
+    override fun start(listener: (OrientationSample) -> Unit) {
+        this.listener = listener
+        ticker?.cancel()
+        ticker = scope.launch {
+            while (isActive) {
+                val s = OrientationSample(Platform.nowNs(), orientation.value)
+                lastSample = s
+                this@SimulatedRig.listener?.invoke(s)
+                delay(16)
+            }
+        }
+    }
+
+    override fun stop() {
+        ticker?.cancel()
+        ticker = null
+        listener = null
+    }
+
+    // --- CameraController --------------------------------------------------
+
+    @Composable
+    override fun Preview(modifier: Modifier) {
+        val q by orientation.collectAsState()
+        var frame by remember { mutableStateOf<ImageBitmap?>(null) }
+        val w = 360
+        val h = 480
+        val buffer = remember { ByteArray(w * h * 4) }
+        LaunchedEffect(q) {
+            val s = scene ?: return@LaunchedEffect
+            val bmp = withContext(Dispatchers.Default) {
+                if (s.renderRgba(q, 1.0, w, h, buffer) == OS_OK) rgbaToImageBitmap(buffer.copyOf(), w, h) else null
+            }
+            if (bmp != null) frame = bmp
+        }
+        Box(
+            modifier.background(Color.Black).pointerInput(Unit) {
+                detectDragGestures { change, drag ->
+                    change.consume()
+                    if (autopilotJob?.isActive == true) return@detectDragGestures
+                    // Dragging the scene: the world follows the finger, the camera turns the other way.
+                    val degPerPx = options.hfovDeg / size.width
+                    setPose(yaw - drag.x * degPerPx * DEG, pitch + drag.y * degPerPx * DEG)
+                }
+            },
+            contentAlignment = Alignment.Center,
+        ) {
+            val f = frame
+            if (f != null) {
+                Image(f, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+            } else if (scene == null) {
+                Text("Simulated camera: no scene bundled (run scripts/fetch-testdata.sh)", color = Color.White)
+            }
+        }
+    }
+
+    override suspend fun lockForSession(adaptiveExposure: Boolean) {}
+
+    override suspend fun capture(path: String): CapturedFrame = withContext(Dispatchers.Default) {
+        val s = scene ?: return@withContext CapturedFrame(Platform.nowNs(), error = "no scene")
+        val sample = lastSample ?: OrientationSample(Platform.nowNs(), orientation.value)
+        val rc = s.captureJpeg(sample.q, 1.0, path)
+        if (rc == OS_OK) CapturedFrame(sample.tNs, exposureS = 1.0 / 120, iso = 100.0)
+        else CapturedFrame(sample.tNs, error = "os_sim_capture_jpeg returned $rc")
+    }
+
+    override fun release() {
+        stop()
+        autopilotJob?.cancel()
+        scene?.close()
+        scope.cancel()
+    }
+
+    // --- Autopilot ---------------------------------------------------------
+
+    /**
+     * Flies to the nearest unfilled target, holds still until it is captured,
+     * and moves on; [onDone] when [unfilled] is empty. A little jitter keeps the
+     * stitcher honest.
+     */
+    fun startAutopilot(unfilled: () -> List<GuideTarget>, onDone: () -> Unit) {
+        autopilotJob?.cancel()
+        autopilotJob = scope.launch {
+            val rnd = Random(42)
+            delay(800)
+            while (isActive) {
+                val todo = unfilled()
+                if (todo.isEmpty()) break
+                val axis = com.saschah.opensphere.math.dirFromYawPitch(yaw, pitch)
+                val next = todo.minBy { com.saschah.opensphere.math.angleBetween(axis, it.dir) }
+                val jy = (rnd.nextDouble() - 0.5) * 0.8 * DEG
+                val jp = (rnd.nextDouble() - 0.5) * 0.8 * DEG
+                val jr = (rnd.nextDouble() - 0.5) * 2.0 * DEG
+                val targetYaw = next.plan.yawDeg.toRad() + jy
+                val targetPitch = (next.plan.pitchDeg.toRad() + jp).coerceIn(-PI / 2, PI / 2)
+                flyTo(targetYaw, targetPitch, jr)
+                // Hold still until the shutter takes it (or give up and move on).
+                var waited = 0
+                while (isActive && unfilled().any { it.index == next.index } && waited < 4000) {
+                    delay(50)
+                    waited += 50
+                }
+            }
+            onDone()
+        }
+    }
+
+    fun stopAutopilot() {
+        autopilotJob?.cancel()
+    }
+
+    private suspend fun flyTo(targetYaw: Double, targetPitch: Double, targetRoll: Double) {
+        val y0 = yaw
+        var dy = targetYaw - y0
+        while (dy > PI) dy -= 2 * PI
+        while (dy < -PI) dy += 2 * PI
+        val p0 = pitch
+        val steps = 30
+        for (i in 1..steps) {
+            val t = i.toDouble() / steps
+            val e = t * t * (3 - 2 * t)
+            setPose(y0 + dy * e, p0 + (targetPitch - p0) * e, targetRoll * e)
+            delay(16)
+        }
+        setPose(y0 + dy, targetPitch, targetRoll)
+    }
+}

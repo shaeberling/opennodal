@@ -1,0 +1,117 @@
+import javax.inject.Inject
+
+plugins {
+    id 'com.android.application'
+}
+
+// Pins the JDK that compiles, independently of the one that launches Gradle.
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(21)
+    }
+}
+
+dependencies {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'androidx.core:core:1.19.0'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0'
+    implementation project(':shared')
+}
+
+/*
+ * The simulated camera's scene: a 4096 x 2048 CC0 panorama that
+ * scripts/fetch-testdata.sh downloads. It is not in git, so it is packaged from
+ * where the script leaves it; without it the app still runs and says the
+ * simulated camera has no scene.
+ */
+def simScene = tasks.register('gatherSimScene', GatherAssets) {
+    source.from(rootProject.fileTree('testdata/scenes') { include 'sim_scene_4k.jpg' })
+    outputDirectory = layout.buildDirectory.dir('generated/simScene')
+}
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        variant.sources.assets.addGeneratedSourceDirectory(simScene, { it.outputDirectory })
+    }
+}
+
+android {
+    compileSdk 37
+    compileSdkMinor 1
+    // r28+ links 16 KB page-aligned native libraries, which Play requires.
+    ndkVersion '28.2.13676358'
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    defaultConfig {
+        applicationId "com.saschah.opensphere"
+        minSdk 26
+        targetSdk 36
+        versionCode opensphereVersionCode.toInteger()
+        versionName opensphereVersionName
+        ndk {
+            // OpenCV is built for arm64-v8a only (scripts/build-opencv.sh);
+            // add x86_64 there first, then here.
+            abiFilters 'arm64-v8a'
+        }
+        externalNativeBuild {
+            cmake {
+                arguments "-DANDROID_STL=c++_static",
+                        "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+                        "-DOPENSPHERE_ROOT_DIR=${rootProject.projectDir.absolutePath}"
+                cppFlags "-std=c++17", "-frtti", "-fexceptions"
+            }
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.txt'
+        }
+        debug {
+            // The stitcher is unusably slow without optimisation, and a debug
+            // build is what the emulator runs.
+            externalNativeBuild {
+                cmake {
+                    arguments "-DCMAKE_BUILD_TYPE=Release"
+                }
+            }
+        }
+    }
+    externalNativeBuild {
+        cmake {
+            path "src/main/cpp/CMakeLists.txt"
+            version '3.30.5'
+        }
+    }
+    namespace 'com.saschah.opensphere'
+    lint {
+        abortOnError = true
+    }
+}
+
+/** A Copy with the DirectoryProperty AGP's variant API wants. */
+abstract class GatherAssets extends DefaultTask {
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getSource()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputDirectory()
+
+    @Inject
+    abstract FileSystemOperations getFileOperations()
+
+    @TaskAction
+    void gather() {
+        fileOperations.sync {
+            it.from(source)
+            it.into(outputDirectory)
+        }
+    }
+}

@@ -1,0 +1,103 @@
+package com.saschah.opensphere.capture
+
+import com.saschah.opensphere.core.PlanTarget
+import com.saschah.opensphere.math.DEG
+import com.saschah.opensphere.math.Intrinsics
+import com.saschah.opensphere.math.Quaternion
+import com.saschah.opensphere.math.Vec3
+import com.saschah.opensphere.math.angleBetween
+import com.saschah.opensphere.math.dirFromYawPitch
+import com.saschah.opensphere.math.opticalAxis
+import com.saschah.opensphere.math.portraitRoll
+import com.saschah.opensphere.math.toRad
+import com.saschah.opensphere.math.worldFromCamera
+import kotlin.math.abs
+
+/** A capture target and its world direction. */
+data class GuideTarget(val index: Int, val plan: PlanTarget) {
+    val dir: Vec3 = dirFromYawPitch(plan.yawDeg.toRad(), plan.pitchDeg.toRad())
+}
+
+/** Where things land on screen: the camera image is fitted (letterboxed) into the view. */
+data class ViewMapping(val viewWidth: Float, val viewHeight: Float, val intrinsics: Intrinsics) {
+    val scale: Float = minOf(viewWidth / intrinsics.width, viewHeight / intrinsics.height)
+    val offsetX: Float = (viewWidth - intrinsics.width * scale) / 2
+    val offsetY: Float = (viewHeight - intrinsics.height * scale) / 2
+
+    /** World direction -> view coordinates, or null when behind the camera. */
+    fun project(q: Quaternion, worldDir: Vec3): Pair<Float, Float>? {
+        val c = worldFromCamera(q).transposed() * worldDir
+        val p = intrinsics.project(c) ?: return null
+        return (offsetX + ((p.first + 0.5) * scale).toFloat()) to (offsetY + ((p.second + 0.5) * scale).toFloat())
+    }
+
+    /** Direction to turn towards [worldDir], as a unit vector in view coordinates. */
+    fun screenDirection(q: Quaternion, worldDir: Vec3): Pair<Float, Float> {
+        val c = worldFromCamera(q).transposed() * worldDir
+        val n = kotlin.math.sqrt(c.x * c.x + c.y * c.y)
+        return if (n < 1e-9) 0f to 0f else (c.x / n).toFloat() to (c.y / n).toFloat()
+    }
+}
+
+/** Thresholds of the plan's guidance loop. */
+data class ShutterRules(
+    val maxErrorRad: Double = 2.0 * DEG,
+    val maxRateRadPerS: Double = 3.0 * DEG,
+    val holdNs: Long = 150_000_000L,
+    val maxRollRad: Double = 5.0 * DEG,
+    /** No roll check this close to the poles, where roll and yaw are the same thing. */
+    val rollFreePitchRad: Double = 80.0 * DEG,
+)
+
+/** What the guidance shows and decides, recomputed on every orientation update. */
+data class GuideState(
+    val nearest: GuideTarget?,
+    val errorRad: Double,
+    val rateRadPerS: Double,
+    val rollRad: Double,
+    val rollOk: Boolean,
+    val steady: Boolean,
+    /** 0..1 of the hold time spent on target. */
+    val holdProgress: Float,
+    val fire: Boolean,
+)
+
+/**
+ * The auto-shutter: fires when the camera has been on the nearest unfilled
+ * target, still and level, for the hold time. Pure state machine; the caller
+ * feeds it orientation updates and tells it when a capture is in flight.
+ */
+class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
+    private var onTargetSinceNs: Long? = null
+    private var onTargetIndex: Int = -1
+    var busy: Boolean = false
+
+    fun reset() {
+        onTargetSinceNs = null
+        onTargetIndex = -1
+    }
+
+    fun update(tNs: Long, q: Quaternion, rateRadPerS: Double, unfilled: List<GuideTarget>): GuideState {
+        val axis = opticalAxis(q)
+        val nearest = unfilled.minByOrNull { angleBetween(axis, it.dir) }
+        if (nearest == null) {
+            reset()
+            return GuideState(null, 0.0, rateRadPerS, 0.0, true, false, 0f, false)
+        }
+        val err = angleBetween(axis, nearest.dir)
+        val roll = portraitRoll(q)
+        val rollOk = abs(nearest.plan.pitchDeg.toRad()) > rules.rollFreePitchRad || abs(roll) <= rules.maxRollRad
+        val steady = rateRadPerS < rules.maxRateRadPerS
+        val ok = err < rules.maxErrorRad && steady && rollOk && !busy
+        if (!ok || nearest.index != onTargetIndex) {
+            onTargetSinceNs = if (ok) tNs else null
+            onTargetIndex = if (ok) nearest.index else -1
+        }
+        val since = onTargetSinceNs
+        val held = if (since == null) 0L else tNs - since
+        val fire = ok && since != null && held >= rules.holdNs
+        if (fire) reset()
+        val progress = if (since == null) 0f else (held.toFloat() / rules.holdNs).coerceIn(0f, 1f)
+        return GuideState(nearest, err, rateRadPerS, roll, rollOk, steady, progress, fire)
+    }
+}

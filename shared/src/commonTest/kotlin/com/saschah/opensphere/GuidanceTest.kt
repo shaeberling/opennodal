@@ -1,0 +1,124 @@
+package com.saschah.opensphere
+
+import com.saschah.opensphere.capture.AutoShutter
+import com.saschah.opensphere.capture.GuideTarget
+import com.saschah.opensphere.capture.ViewMapping
+import com.saschah.opensphere.core.PlanTarget
+import com.saschah.opensphere.math.DEG
+import com.saschah.opensphere.math.Intrinsics
+import com.saschah.opensphere.math.Quaternion
+import com.saschah.opensphere.math.Vec3
+import com.saschah.opensphere.math.cameraForYawPitch
+import com.saschah.opensphere.math.dirFromYawPitch
+import com.saschah.opensphere.math.worldFromDevice
+import kotlin.math.abs
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class GuidanceTest {
+    private val k = Intrinsics.fromHfov(1500, 2000, 54.0)
+    private fun pose(yawDeg: Double, pitchDeg: Double) = worldFromDevice(cameraForYawPitch(yawDeg * DEG, pitchDeg * DEG))
+    private val targets = listOf(
+        GuideTarget(0, PlanTarget(0.0, 0.0, 2, 0)),
+        GuideTarget(1, PlanTarget(36.0, 0.0, 2, 1)),
+        GuideTarget(2, PlanTarget(0.0, 90.0, 0, 0)),
+    )
+
+    @Test
+    fun targetOnTheAxisProjectsToTheCentre() {
+        val map = ViewMapping(1080f, 2340f, k)
+        val p = assertNotNull(map.project(pose(36.0, 0.0), targets[1].dir))
+        assertTrue(abs(p.first - 540f) < 0.5f && abs(p.second - 1170f) < 0.5f, "$p")
+    }
+
+    @Test
+    fun targetToTheRightProjectsRightOfCentre() {
+        val map = ViewMapping(1500f, 2000f, k)
+        val p = assertNotNull(map.project(pose(0.0, 0.0), dirFromYawPitch(10 * DEG, 0.0)))
+        assertTrue(p.first > 750f + 100f)
+        assertTrue(abs(p.second - 1000f) < 0.5f)
+        // Above the horizon is up on screen.
+        val up = assertNotNull(map.project(pose(0.0, 0.0), dirFromYawPitch(0.0, 10 * DEG)))
+        assertTrue(up.second < 1000f - 100f)
+        assertNull(map.project(pose(0.0, 0.0), dirFromYawPitch(180 * DEG, 0.0)))
+    }
+
+    @Test
+    fun screenDirectionPointsTheWayToTurn() {
+        val map = ViewMapping(1500f, 2000f, k)
+        val (dx, dy) = map.screenDirection(pose(0.0, 0.0), dirFromYawPitch(120 * DEG, 0.0))
+        assertTrue(dx > 0.99f && abs(dy) < 0.01f)
+    }
+
+    @Test
+    fun firesAfterTheHoldTime() {
+        val s = AutoShutter()
+        val q = pose(0.5, 0.3)
+        var t = 0L
+        var fired = 0
+        repeat(20) {
+            val g = s.update(t, q, rateRadPerS = 0.5 * DEG, unfilled = targets)
+            assertEquals(0, g.nearest?.index)
+            if (g.fire) fired++
+            t += 10_000_000L
+        }
+        assertEquals(1, fired)
+    }
+
+    @Test
+    fun doesNotFireWhileMovingOrOffTarget() {
+        val s = AutoShutter()
+        var t = 0L
+        repeat(50) {
+            assertFalse(s.update(t, pose(0.0, 0.0), rateRadPerS = 5 * DEG, unfilled = targets).fire)
+            assertFalse(s.update(t, pose(3.0, 0.0), rateRadPerS = 0.0, unfilled = targets).fire)
+            t += 10_000_000L
+        }
+    }
+
+    @Test
+    fun movingResetsTheHold() {
+        val s = AutoShutter()
+        val q = pose(0.0, 0.0)
+        assertFalse(s.update(0L, q, 0.0, targets).fire)
+        assertFalse(s.update(100_000_000L, q, 0.0, targets).fire)
+        assertFalse(s.update(110_000_000L, q, 10 * DEG, targets).fire) // a jolt
+        assertFalse(s.update(200_000_000L, q, 0.0, targets).fire)
+        assertTrue(s.update(360_000_000L, q, 0.0, targets).fire)
+    }
+
+    @Test
+    fun rollMustBePortraitExceptNearThePoles() {
+        val s = AutoShutter()
+        val rolled = { yaw: Double, pitch: Double, rollDeg: Double ->
+            val c = kotlin.math.cos(rollDeg * DEG)
+            val sn = kotlin.math.sin(rollDeg * DEG)
+            worldFromDevice(cameraForYawPitch(yaw * DEG, pitch * DEG) *
+                com.saschah.opensphere.math.Mat3(doubleArrayOf(c, -sn, 0.0, sn, c, 0.0, 0.0, 0.0, 1.0)))
+        }
+        val g = s.update(0L, rolled(0.0, 0.0, 8.0), 0.0, targets)
+        assertFalse(g.rollOk)
+        val gz = s.update(0L, rolled(0.0, 90.0, 40.0), 0.0, listOf(targets[2]))
+        assertTrue(gz.rollOk)
+    }
+
+    @Test
+    fun busyBlocksTheShutter() {
+        val s = AutoShutter()
+        s.busy = true
+        var t = 0L
+        repeat(40) {
+            assertFalse(s.update(t, pose(0.0, 0.0), 0.0, targets).fire)
+            t += 10_000_000L
+        }
+    }
+
+    @Suppress("unused")
+    private val unusedVec = Vec3.ZERO
+    @Suppress("unused")
+    private val unusedQ = Quaternion.IDENTITY
+}

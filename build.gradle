@@ -1,0 +1,25 @@
+// OpenSphere: a Kotlin Multiplatform app (:shared) with two thin hosts (:app for
+// Android, iosApp/ for iOS) over one C++ stitching core (core/).
+//
+// Versions follow /Users/sascha/source/TRS-80, where this combination is known
+// to build: AGP 9.1 is the newest that Kotlin 2.4.x supports.
+buildscript {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:9.1.0'
+        // A newer KGP on this classpath overrides the one AGP 9 brings, which
+        // keeps every module on one Kotlin.
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.10'
+        classpath 'org.jetbrains.kotlin:compose-compiler-gradle-plugin:2.4.10'
+        classpath 'org.jetbrains.compose:compose-gradle-plugin:1.11.1'
+        classpath 'org.jetbrains.kotlin:kotlin-serialization:2.4.10'
+    }
+}
+
+// Not `clean`: the Kotlin plugins register a lifecycle `clean` on the root.
+tasks.register('cleanRootBuild', Delete) {
+    delete rootProject.layout.buildDirectory
+}
