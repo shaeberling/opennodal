@@ -1,9 +1,671 @@
 #include "stitcher.h"
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <Eigen/Eigenvalues>
+#include <Eigen/SVD>
+#include <json.hpp>
+#include <mutex>
+#include <numeric>
+#include <opencv2/core/utility.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc.hpp>
+
+#include "blend.h"
+#include "bundle.h"
+#include "color.h"
+#include "features.h"
+#include "matching.h"
+#include "metadata.h"
+#include "photometric.h"
+#include "pipeline.h"
+#include "poles.h"
+#include "rotation_solver.h"
+#include "seams.h"
+#include "session.h"
+#include "warp.h"
+
 namespace os {
-int stitchSession(const std::string&, const std::string&, const os_stitch_options&, const ProgressFn&,
-                  std::string& report) {
-  report = "{\"ok\":false,\"error\":\"not implemented yet\"}";
-  return OS_ERR_INTERNAL;
+
+using nlohmann::json;
+
+namespace {
+
+using Clock = std::chrono::steady_clock;
+
+struct Cancelled {};
+
+class Progress {
+ public:
+  explicit Progress(const ProgressFn& fn) : fn_(fn) {}
+  void operator()(double f, const char* stage) {
+    if (fn_ && fn_(std::clamp(f, 0.0, 1.0), stage)) throw Cancelled();
+  }
+
+ private:
+  const ProgressFn& fn_;
+};
+
+Intrinsics scaled(const Intrinsics& K, double s) {
+  Intrinsics k = K;
+  k.f = K.f * s;
+  k.cx = (K.cx + 0.5) * s - 0.5;
+  k.cy = (K.cy + 0.5) * s - 0.5;
+  return k;
 }
+
+int reducedFlag(double scale, bool gray, int& factor) {
+  factor = 1;
+  if (scale <= 0.125) factor = 8;
+  else if (scale <= 0.25) factor = 4;
+  else if (scale <= 0.5) factor = 2;
+  if (gray) return factor == 8 ? cv::IMREAD_REDUCED_GRAYSCALE_8
+                     : factor == 4 ? cv::IMREAD_REDUCED_GRAYSCALE_4
+                     : factor == 2 ? cv::IMREAD_REDUCED_GRAYSCALE_2
+                                   : cv::IMREAD_GRAYSCALE;
+  return factor == 8 ? cv::IMREAD_REDUCED_COLOR_8
+       : factor == 4 ? cv::IMREAD_REDUCED_COLOR_4
+       : factor == 2 ? cv::IMREAD_REDUCED_COLOR_2
+                     : cv::IMREAD_COLOR;
+}
+
+// Loads frame `path` at roughly `scale` of the session's full size, returning
+// the image at exactly round(full * scale).
+cv::Mat loadScaled(const std::string& path, cv::Size full, double scale, bool gray) {
+  int factor;
+  cv::Mat img = cv::imread(path, reducedFlag(scale, gray, factor));
+  if (img.empty()) return img;
+  cv::Size want((int)std::lround(full.width * scale), (int)std::lround(full.height * scale));
+  if (img.size() != want) {
+    cv::Mat r;
+    cv::resize(img, r, want, 0, 0, scale < 1.0 / factor ? cv::INTER_AREA : cv::INTER_LINEAR);
+    img = r;
+  }
+  return img;
+}
+
+Mat3 rotationTaking(const Vec3& from, const Vec3& to) {
+  return Quat::FromTwoVectors(from.normalized(), to.normalized()).toRotationMatrix();
+}
+
+std::string nowIso() {
+  std::time_t t = std::time(nullptr);
+  char buf[32];
+  std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%SZ", std::gmtime(&t));
+  return buf;
+}
+
+}  // namespace
+
+int stitchSession(const std::string& dir, const std::string& outputPath, const os_stitch_options& o,
+                  const ProgressFn& progressFn, std::string& reportJson) {
+  json rep;
+  rep["ok"] = false;
+  auto fail = [&](int code, const std::string& msg) {
+    rep["error"] = msg;
+    reportJson = rep.dump();
+    return code;
+  };
+  Progress progress(progressFn);
+  std::map<std::string, double> timings;
+  auto t0 = Clock::now();
+  auto lap = [&](const char* name) {
+    auto t = Clock::now();
+    timings[name] = std::chrono::duration<double, std::milli>(t - t0).count();
+    t0 = t;
+  };
+  const int prevThreads = cv::getNumThreads();
+  if (o.num_threads > 0) cv::setNumThreads(o.num_threads);
+  struct RestoreThreads {
+    int n;
+    ~RestoreThreads() { cv::setNumThreads(n); }
+  } restore{prevThreads};
+
+  try {
+    Session S;
+    std::string err;
+    if (!loadSession(dir, S, err)) return fail(OS_ERR_SESSION, err);
+    const int N = (int)S.frames.size();
+    if (N < 2) return fail(OS_ERR_TOO_FEW_FRAMES, "need at least 2 frames");
+    const cv::Size fullSize(S.width, S.height);
+    const bool useImu = o.use_imu_prior != 0;
+    const bool preview = o.preview != 0;
+
+    Intrinsics K;
+    K.f = S.focal_px;
+    K.cx = S.cx >= 0 ? S.cx : (S.width - 1) / 2.0;
+    K.cy = S.cy >= 0 ? S.cy : (S.height - 1) / 2.0;
+
+    // ---------------------------------------------------------------- register
+    progress(0.0, "register");
+    const double maxRegPx = o.max_registration_pixels > 0 ? o.max_registration_pixels : 1200000;
+    const double regScale = std::min(1.0, std::sqrt(maxRegPx / ((double)S.width * S.height)));
+    // Small colour copies for the photometric and seam stages (~0.3 MP).
+    const double smallScale = std::min(1.0, std::sqrt(300000.0 / ((double)S.width * S.height)));
+    std::vector<RegFrame> frames(N);
+    std::vector<cv::Mat> small(N);
+    std::atomic<int> done{0}, loadErrors{0};
+    std::atomic<bool> cancelled{false};
+    std::mutex progressMutex;
+    cv::parallel_for_(cv::Range(0, N), [&](const cv::Range& r) {
+      for (int i = r.start; i < r.end; ++i) {
+        if (cancelled) return;
+        RegFrame& F = frames[i];
+        F.index = i;
+        F.fullSize = fullSize;
+        F.R_imu = worldFromCamera(S.frames[i].q);
+        F.R = F.R_imu;
+        const std::string path = dir + "/" + S.frames[i].file;
+        cv::Mat gray = loadScaled(path, fullSize, regScale, true);
+        if (gray.empty()) {
+          ++loadErrors;
+          continue;
+        }
+        small[i] = loadScaled(path, fullSize, smallScale, false);
+        std::vector<cv::KeyPoint> kps;
+        cv::Mat desc;
+        thread_local std::unique_ptr<FeatureExtractor> local;
+        if (!local) local = createSiftExtractor(preview ? 1000 : 1800);
+        local->detect(gray, kps, desc);
+        F.desc = desc;
+        F.pts.reserve(kps.size());
+        for (const auto& kp : kps)
+          F.pts.emplace_back((kp.pt.x + 0.5) / regScale - 0.5, (kp.pt.y + 0.5) / regScale - 0.5);
+        int d = ++done;
+        std::lock_guard<std::mutex> lk(progressMutex);
+        if (progressFn && progressFn(0.30 * d / N, "register")) cancelled = true;
+      }
+    });
+    if (cancelled) throw Cancelled();
+    progress(0.30, "register");
+    if (loadErrors > 0) return fail(OS_ERR_IO, "could not read " + std::to_string(loadErrors.load()) + " frame(s)");
+    lap("register");
+
+    // ---------------------------------------------------------------- match
+    auto updateRays = [&](const Intrinsics& Kc) {
+      for (auto& F : frames) {
+        F.rays.resize(F.pts.size());
+        for (size_t k = 0; k < F.pts.size(); ++k) F.rays[k] = Kc.unproject(F.pts[k].x(), F.pts[k].y());
+      }
+    };
+    updateRays(K);
+    std::vector<std::pair<int, int>> candidates;
+    for (int i = 0; i < N; ++i)
+      for (int j = i + 1; j < N; ++j) {
+        if (!useImu) {
+          candidates.push_back({i, j});
+          continue;
+        }
+        Mat3 Rji = frames[j].R_imu.transpose() * frames[i].R_imu;
+        double ov = std::max(predictedOverlap(K, fullSize, Rji), predictedOverlap(K, fullSize, Rji.transpose()));
+        if (ov > 0.10) candidates.push_back({i, j});
+      }
+    const double fReg = K.f * regScale;
+    const double thr = 2.5 / fReg;  // ~2.5 px at registration scale
+    const double window = deg2rad(8.0);
+    std::vector<PairMatch> pairs;
+    std::mutex pairsMutex;
+    std::atomic<int> pdone{0};
+    cv::parallel_for_(cv::Range(0, (int)candidates.size()), [&](const cv::Range& r) {
+      for (int c = r.start; c < r.end; ++c) {
+        auto [i, j] = candidates[c];
+        const RegFrame& A = frames[i];
+        const RegFrame& B = frames[j];
+        PairMatch pm;
+        pm.i = i;
+        pm.j = j;
+        RotationRansacResult rr;
+        std::vector<std::pair<int, int>> m;
+        Mat3 Rimu = B.R_imu.transpose() * A.R_imu;
+        auto solve = [&](const std::vector<std::pair<int, int>>& mm) {
+          std::vector<Vec3> a(mm.size()), b(mm.size());
+          for (size_t k = 0; k < mm.size(); ++k) {
+            a[k] = A.rays[mm[k].first];
+            b[k] = B.rays[mm[k].second];
+          }
+          return ransacRotation(a, b, thr, 0.999, 1000, 1234 + c);
+        };
+        if (useImu) {
+          m = matchGuided(A, B, Rimu, K, window, 0.85);
+          if (m.size() >= 8) rr = solve(m);
+        }
+        bool good = rr.inliers.size() >= 20 && rr.inliers.size() > 8 + 0.3 * m.size();
+        if (!good) {
+          auto mg = matchGlobal(A, B, 0.8);
+          if (mg.size() >= 8) {
+            auto rg = solve(mg);
+            bool g2 = rg.inliers.size() >= 20 && rg.inliers.size() > 8 + 0.3 * mg.size();
+            // With an IMU, an unguided solution far from it is a repetitive-texture trap.
+            if (g2 && useImu && angleBetween(rg.R, Rimu) > deg2rad(15)) g2 = false;
+            if (g2) {
+              m = mg;
+              rr = rg;
+              good = true;
+              pm.guided = false;
+            }
+          }
+        }
+        if (good) {
+          pm.R_ji = rr.R;
+          pm.candidates = (int)m.size();
+          for (int k : rr.inliers) pm.inliers.push_back(m[k]);
+          std::lock_guard<std::mutex> lk(pairsMutex);
+          pairs.push_back(std::move(pm));
+        }
+        ++pdone;
+      }
+    });
+    std::sort(pairs.begin(), pairs.end(), [](auto& a, auto& b) { return a.i != b.i ? a.i < b.i : a.j < b.j; });
+    progress(0.42, "match");
+    for (auto& pm : pairs) frames[pm.i].matched = frames[pm.j].matched = true;
+    lap("match");
+
+    // ---------------------------------------------------------------- align
+    if (!useImu) {
+      // Initialise by a maximum spanning tree over inlier counts.
+      std::vector<int> parent(N, -1);
+      std::vector<bool> in(N, false);
+      std::vector<std::vector<const PairMatch*>> adj(N);
+      for (auto& pm : pairs) {
+        adj[pm.i].push_back(&pm);
+        adj[pm.j].push_back(&pm);
+      }
+      int root = 0;
+      for (int i = 0; i < N; ++i)
+        if (adj[i].size() > adj[root].size()) root = i;
+      in[root] = true;
+      frames[root].R = Mat3::Identity();
+      for (int added = 1; added < N; ++added) {
+        const PairMatch* best = nullptr;
+        for (auto& pm : pairs)
+          if (in[pm.i] != in[pm.j] && (!best || pm.inliers.size() > best->inliers.size())) best = &pm;
+        if (!best) break;
+        if (in[best->i]) {
+          // R_j = R_i * R_ji^T  (R_ji = R_j^T R_i)
+          frames[best->j].R = frames[best->i].R * best->R_ji.transpose();
+          in[best->j] = true;
+        } else {
+          frames[best->i].R = frames[best->j].R * best->R_ji;
+          in[best->i] = true;
+        }
+      }
+      int connected = (int)std::count(in.begin(), in.end(), true);
+      if (connected < 2) return fail(OS_ERR_INTERNAL, "no overlapping frames could be matched");
+      // Frames not connected keep identity; drop them from the output below.
+      for (int i = 0; i < N; ++i) frames[i].matched = in[i] && frames[i].matched;
+    }
+    BundleOptions bo;
+    bo.useImuPrior = useImu;
+    bo.cauchyPx = 2.0 / regScale;
+    bo.refineExtrinsic = useImu && pairs.size() >= 6;
+    BundleResult br = bundleAdjust(frames, pairs, K, bo);
+    // Drop gross outliers and refine once more.
+    {
+      const double cut = 4.0 * bo.cauchyPx / K.f;
+      size_t removed = 0;
+      for (auto& pm : pairs) {
+        auto& v = pm.inliers;
+        size_t before = v.size();
+        v.erase(std::remove_if(v.begin(), v.end(),
+                               [&](const std::pair<int, int>& m) {
+                                 Vec3 wa = frames[pm.i].R * K.unproject(frames[pm.i].pts[m.first].x(),
+                                                                        frames[pm.i].pts[m.first].y());
+                                 Vec3 wb = frames[pm.j].R * K.unproject(frames[pm.j].pts[m.second].x(),
+                                                                        frames[pm.j].pts[m.second].y());
+                                 return (wa - wb).norm() > cut;
+                               }),
+                v.end());
+        removed += before - v.size();
+      }
+      if (removed > 0) br = bundleAdjust(frames, pairs, K, bo);
+    }
+    progress(0.48, "align");
+    lap("align");
+
+    // ---------------------------------------------------------------- level and orient
+    Mat3 G = Mat3::Identity();
+    if (useImu) {
+      Vec3 down = Vec3::Zero();
+      for (int i = 0; i < N; ++i) {
+        Mat3 Rimu = frames[i].R_imu * br.extrinsic;
+        down += frames[i].R * (Rimu.transpose() * Vec3(0, 0, -1));
+      }
+      G = rotationTaking(down, Vec3(0, 0, -1));
+    } else {
+      // Brown-Lowe wave correction: "up" is perpendicular to the cameras' x axes.
+      Mat3 C = Mat3::Zero();
+      Vec3 ysum = Vec3::Zero();
+      for (int i = 0; i < N; ++i) {
+        if (!frames[i].matched) continue;
+        C += frames[i].R.col(0) * frames[i].R.col(0).transpose();
+        ysum += frames[i].R.col(1);
+      }
+      Eigen::SelfAdjointEigenSolver<Mat3> es(C);
+      Vec3 up = es.eigenvectors().col(0);
+      if (up.dot(-ysum) < 0) up = -up;
+      G = rotationTaking(up, Vec3(0, 0, 1));
+    }
+    for (auto& F : frames) F.R = G * F.R;
+    int ref = -1;
+    for (int i = 0; i < N && ref < 0; ++i) {
+      double yaw, pitch;
+      yawPitchFromDir(frames[i].R.col(2), yaw, pitch);
+      if (std::abs(pitch) < deg2rad(20) && (frames[i].matched || useImu)) ref = i;
+    }
+    if (ref < 0) ref = 0;
+    Mat3 Gyaw = Mat3::Identity();
+    if (o.recenter_yaw) {
+      double yaw, pitch;
+      yawPitchFromDir(frames[ref].R.col(2), yaw, pitch);
+      Gyaw = Eigen::AngleAxisd(yaw, Vec3::UnitZ()).toRotationMatrix();
+      for (auto& F : frames) F.R = Gyaw * F.R;
+    }
+    const Mat3 worldFromImu = Gyaw * G;  // output world from IMU world (when the IMU was used)
+
+    // ---------------------------------------------------------------- quality
+    std::vector<double> rmsPxReg(N);
+    for (int i = 0; i < N; ++i) rmsPxReg[i] = br.frameRmsRad[i] * K.f * regScale;
+    std::vector<double> sorted;
+    for (int i = 0; i < N; ++i)
+      if (br.frameMatches[i] > 0) sorted.push_back(rmsPxReg[i]);
+    std::sort(sorted.begin(), sorted.end());
+    double med = sorted.empty() ? 0 : sorted[sorted.size() / 2];
+    json jframes = json::array();
+    std::vector<bool> include(N);
+    for (int i = 0; i < N; ++i) include[i] = useImu || frames[i].matched;
+    for (int i = 0; i < N; ++i) {
+      std::string reason;
+      if (br.frameMatches[i] == 0) reason = useImu ? "unmatched" : "dropped";
+      else if (rmsPxReg[i] > 2.0 && rmsPxReg[i] > 2.5 * med) reason = "parallax";
+      json jf = {{"index", i}, {"target", S.frames[i].target}, {"matches", br.frameMatches[i]},
+                 {"rms_deg", rad2deg(br.frameRmsRad[i])}, {"rms_px", rmsPxReg[i] / regScale},
+                 {"flagged", !reason.empty()}, {"reason", reason}};
+      Quat qo = worldFromDevice(frames[i].R);
+      jf["q"] = {qo.w(), qo.x(), qo.y(), qo.z()};
+      jframes.push_back(jf);
+    }
+    // Rotation error against ground truth (synthetic sessions), modulo one global rotation.
+    {
+      bool all = true;
+      for (auto& f : S.frames) all &= f.has_gt;
+      if (all) {
+        // Best global alignment: average of R_est * R_gt^T, projected to SO(3).
+        Mat3 M = Mat3::Zero();
+        for (int i = 0; i < N; ++i) M += frames[i].R * worldFromCamera(S.frames[i].q_gt).transpose();
+        Eigen::JacobiSVD<Mat3> svd(M, Eigen::ComputeFullU | Eigen::ComputeFullV);
+        Mat3 D = Mat3::Identity();
+        D(2, 2) = (svd.matrixU() * svd.matrixV().transpose()).determinant() < 0 ? -1 : 1;
+        Mat3 A = svd.matrixU() * D * svd.matrixV().transpose();
+        double maxE = 0, sumE = 0;
+        for (int i = 0; i < N; ++i) {
+          double e = rad2deg(angleBetween(frames[i].R, A * worldFromCamera(S.frames[i].q_gt)));
+          jframes[i]["gt_error_deg"] = e;
+          maxE = std::max(maxE, e);
+          sumE += e;
+        }
+        double imuMax = 0;
+        for (int i = 0; i < N; ++i)
+          imuMax = std::max(imuMax, rad2deg(angleBetween(worldFromCamera(S.frames[i].q), worldFromCamera(S.frames[i].q_gt))));
+        rep["ground_truth"] = {{"max_error_deg", maxE}, {"mean_error_deg", sumE / N}, {"imu_max_error_deg", imuMax}};
+      }
+    }
+    rep["frames"] = jframes;
+    rep["pairs"] = pairs.size();
+    rep["candidate_pairs"] = candidates.size();
+    rep["intrinsics"] = {{"focal_px", K.f}, {"focal_px_initial", S.focal_px}, {"k1", K.k1}, {"k2", K.k2},
+                         {"cx", K.cx}, {"cy", K.cy}};
+    rep["bundle"] = {{"iterations", br.iterations}, {"initial_cost", br.initialCost}, {"final_cost", br.finalCost},
+                     {"extrinsic_deg", rad2deg(Eigen::AngleAxisd(br.extrinsic).angle())}};
+
+    // ---------------------------------------------------------------- photometric
+    const int W = std::max(512, (o.output_width > 0 ? o.output_width : 8192) / 256 * 256);
+    const int H = W / 2;
+    const Intrinsics Ks = scaled(K, smallScale);
+    std::array<double, 3> unit{1, 1, 1};
+    std::vector<std::array<double, 3>> corr(N, unit);
+    double vig[3] = {0, 0, 0};
+    if (o.photometric) {
+      Canvas pc = Canvas::equirect(preview ? 512 : 1024);
+      std::vector<Warped> pw(N);
+      std::vector<PhotometricInput> in;
+      std::vector<int> idx;
+      // Exposure prior: brightness is proportional to exposure time x ISO.
+      std::vector<double> lg(N, 0.0);
+      bool haveExposure = true;
+      for (auto& f : S.frames) haveExposure &= f.exposure_s > 0 && f.iso > 0;
+      if (haveExposure) {
+        double mean = 0;
+        for (int i = 0; i < N; ++i) mean += (lg[i] = std::log(S.frames[i].exposure_s * S.frames[i].iso));
+        mean /= N;
+        for (auto& v : lg) v -= mean;
+      }
+      cv::parallel_for_(cv::Range(0, N), [&](const cv::Range& r) {
+        for (int i = r.start; i < r.end; ++i) {
+          if (!include[i]) continue;
+          WarpParams wp;
+          wp.R = frames[i].R;
+          wp.K = Ks;
+          wp.cubic = false;
+          pw[i] = warpFrame(small[i], pc, wp, frameFootprint(pc, wp.R, Ks, small[i].size()), kWarpR2);
+        }
+      });
+      for (int i = 0; i < N; ++i) {
+        if (!include[i]) continue;
+        in.push_back({&pw[i], lg[i]});
+        idx.push_back(i);
+      }
+      PhotometricResult pr = solvePhotometric(in, pc.width, true, haveExposure ? 0.15 : 0.3);
+      if (pr.ok) {
+        for (size_t k = 0; k < idx.size(); ++k) corr[idx[k]] = pr.correction[k];
+        std::copy(pr.vig, pr.vig + 3, vig);
+      }
+      json jg = json::array();
+      for (int i = 0; i < N; ++i) jg.push_back({corr[i][2], corr[i][1], corr[i][0]});
+      rep["photometric"] = {{"ok", pr.ok}, {"observations", pr.observations}, {"rms_before", pr.rmsBefore},
+                            {"rms_after", pr.rmsAfter}, {"vignetting", {vig[0], vig[1], vig[2]}},
+                            {"gains_rgb", jg}};
+    }
+    progress(0.55, "photometric");
+    lap("photometric");
+
+    // ---------------------------------------------------------------- seams
+    const int Ws = std::min(2048, std::max(256, W / 4)) / 32 * 32;
+    Canvas sc = Canvas::equirect(Ws);
+    std::vector<Warped> sw(N);
+    cv::parallel_for_(cv::Range(0, N), [&](const cv::Range& r) {
+      for (int i = r.start; i < r.end; ++i) {
+        if (!include[i]) continue;
+        WarpParams wp;
+        wp.R = frames[i].R;
+        wp.K = Ks;
+        wp.cubic = false;
+        for (int c = 0; c < 3; ++c) wp.gain[c] = corr[i][c];
+        std::copy(vig, vig + 3, wp.vig);
+        sw[i] = warpFrame(small[i], sc, wp, frameFootprint(sc, wp.R, Ks, small[i].size()), kWarpEdgeDist);
+      }
+    });
+    std::vector<const Warped*> swp;
+    std::vector<int> swIdx;
+    for (int i = 0; i < N; ++i) {
+      if (!include[i]) continue;
+      swp.push_back(&sw[i]);
+      swIdx.push_back(i);
+    }
+    cv::Mat labelsLocal = findSeams(swp, sc, o.seam_mode == 0 && !preview);
+    // Map local labels back to frame indices.
+    cv::Mat labels(labelsLocal.size(), CV_16U);
+    for (int y = 0; y < labels.rows; ++y)
+      for (int x = 0; x < labels.cols; ++x) {
+        uint16_t l = labelsLocal.at<uint16_t>(y, x);
+        labels.at<uint16_t>(y, x) = l == kNoLabel ? kNoLabel : (uint16_t)swIdx[l];
+      }
+    sw.clear();
+    progress(0.62, "seams");
+    lap("seams");
+    if (o.debug_dir) {
+      cv::Mat vis(labels.size(), CV_8UC3);
+      for (int y = 0; y < labels.rows; ++y)
+        for (int x = 0; x < labels.cols; ++x) {
+          uint16_t l = labels.at<uint16_t>(y, x);
+          vis.at<cv::Vec3b>(y, x) = l == kNoLabel ? cv::Vec3b(0, 0, 0)
+                                                  : cv::Vec3b((l * 97) % 256, (l * 57 + 80) % 256, (l * 31 + 160) % 256);
+        }
+      cv::imwrite(std::string(o.debug_dir) + "/labels.png", vis);
+    }
+
+    // ---------------------------------------------------------------- blend
+    Canvas canvas = Canvas::equirect(W);
+    const int levels = o.blend_bands > 0 ? o.blend_bands : autoBlendLevels(W) - (preview ? 1 : 0);
+    // Frame resolution needed for this output: angular resolution matched, never above full.
+    const double outPxPerRad = W / (2 * kPi);
+    const double frameScale = std::min(1.0, 1.25 * outPxPerRad / K.f);
+    const Intrinsics Kb = scaled(K, frameScale);
+    MultiBandBlender blender(canvas, levels);
+    int blended = 0;
+    for (int i = 0; i < N; ++i) {
+      if (!include[i]) continue;
+      cv::Mat img = frameScale < 1.0 ? loadScaled(dir + "/" + S.frames[i].file, fullSize, frameScale, false)
+                                     : cv::imread(dir + "/" + S.frames[i].file, cv::IMREAD_COLOR);
+      if (img.empty()) return fail(OS_ERR_IO, "could not read " + S.frames[i].file);
+      if (img.size() != cv::Size((int)std::lround(S.width * frameScale), (int)std::lround(S.height * frameScale))) {
+        cv::resize(img, img, cv::Size((int)std::lround(S.width * frameScale), (int)std::lround(S.height * frameScale)));
+      }
+      WarpParams wp;
+      wp.R = frames[i].R;
+      wp.K = Kb;
+      wp.cubic = true;
+      for (int c = 0; c < 3; ++c) wp.gain[c] = corr[i][c];
+      std::copy(vig, vig + 3, wp.vig);
+      Footprint fp = frameFootprint(canvas, wp.R, Kb, img.size());
+      Warped w = warpFrame(img, canvas, wp, fp);
+      img.release();
+      cv::Mat weight(w.mask.size(), CV_8U, cv::Scalar(0));
+      const double sx = (double)Ws / W, sy = (double)(Ws / 2) / H;
+      for (int y = 0; y < fp.roi.height; ++y) {
+        int ly = std::min(labels.rows - 1, (int)((fp.roi.y + y + 0.5) * sy));
+        const uint16_t* L = labels.ptr<uint16_t>(ly);
+        const uint8_t* m = w.mask.ptr<uint8_t>(y);
+        uint8_t* wt = weight.ptr<uint8_t>(y);
+        for (int x = 0; x < fp.roi.width; ++x) {
+          if (!m[x]) continue;
+          int cx = ((fp.roi.x + x) % W + W) % W;
+          int lx = std::min(labels.cols - 1, (int)((cx + 0.5) * sx));
+          if (L[lx] == i) wt[x] = 255;
+        }
+      }
+      blender.feed(w.img, w.mask, weight, fp);
+      ++blended;
+      progress(0.62 + 0.30 * blended / std::max(1, (int)swIdx.size()), "blend");
+    }
+    cv::Mat out16, covered;
+    blender.finish(out16, covered);
+    lap("blend");
+
+    // ---------------------------------------------------------------- finish
+    cv::Mat out8(out16.size(), CV_8UC3);
+    out16.convertTo(out8, CV_8UC3, 255.0 / kBlendScale);
+    out16.release();
+    // Pixels never covered at full resolution but labelled: give them the nearest covered value.
+    int filled = 0;
+    if (o.fill_nadir) filled = fillPoleHoles(out8, covered, 45.0);
+    rep["filled_pixels"] = filled;
+    progress(0.96, "write");
+
+    // Crop rows (and a horizontal gap) that nothing covers: a partial sphere.
+    int top = 0, bottom = H - 1;
+    auto rowCovered = [&](int y) { return cv::countNonZero(covered.row(y)) > W / 200; };
+    while (top < H && !rowCovered(top)) ++top;
+    while (bottom > top && !rowCovered(bottom)) --bottom;
+    if (top >= bottom) return fail(OS_ERR_INTERNAL, "nothing was stitched");
+    int left = 0, right = W - 1;
+    {
+      cv::Mat colCov;
+      cv::reduce(covered.rowRange(top, bottom + 1), colCov, 0, cv::REDUCE_MAX);
+      if (cv::countNonZero(colCov) < W) {
+        // Largest run of uncovered columns (cyclic) becomes the outside of the crop.
+        int bestLen = 0, bestStart = 0;
+        for (int s = 0; s < W; ++s) {
+          if (colCov.at<uint8_t>(0, s) || colCov.at<uint8_t>(0, (s + W - 1) % W) == 0) continue;
+          int len = 0;
+          while (len < W && !colCov.at<uint8_t>(0, (s + len) % W)) ++len;
+          if (len > bestLen) {
+            bestLen = len;
+            bestStart = s;
+          }
+        }
+        if (bestLen > W / 20 && (bestStart + bestLen) % W <= bestStart) {
+          left = (bestStart + bestLen) % W;
+          right = bestStart - 1;
+        } else if (bestLen > W / 20) {
+          // The gap is inside the image; keep the full width (viewers cannot wrap a crop).
+        }
+      }
+    }
+    cv::Mat crop = out8(cv::Rect(left, top, right - left + 1, bottom - top + 1));
+
+    std::vector<uint8_t> jpeg;
+    int quality = o.jpeg_quality > 0 ? o.jpeg_quality : 92;
+    cv::imencode(".jpg", crop, jpeg, {cv::IMWRITE_JPEG_QUALITY, quality});
+    PanoMetadata md;
+    md.fullWidth = W;
+    md.fullHeight = H;
+    md.croppedWidth = crop.cols;
+    md.croppedHeight = crop.rows;
+    md.croppedLeft = left;
+    md.croppedTop = top;
+    md.software = o.software ? o.software : std::string("OpenSphere ") + OPENSPHERE_VERSION;
+    md.sourcePhotos = (int)swIdx.size();
+    md.exposureLockUsed = S.exposure_lock;
+    if (useImu && S.has_heading) {
+      Vec3 c = worldFromImu.transpose() * Vec3(0, 1, 0);
+      md.hasHeading = true;
+      md.poseHeadingDeg = S.north_heading_of_y_deg + rad2deg(std::atan2(c.x(), c.y()));
+    }
+    std::string first, last;
+    for (auto& f : S.frames) {
+      if (f.captured.empty()) continue;
+      if (first.empty() || f.captured < first) first = f.captured;
+      if (last.empty() || f.captured > last) last = f.captured;
+    }
+    if (first.empty()) first = last = S.created.empty() ? nowIso() : S.created;
+    md.firstPhotoDate = first;
+    md.lastPhotoDate = last;
+    md.make = S.make;
+    md.model = S.model;
+    md.dateTimeOriginal = isoToExifDate(first);
+    if (S.has_location) {
+      md.hasGps = true;
+      md.lat = S.lat;
+      md.lon = S.lon;
+      md.alt = S.alt;
+    }
+    if (!insertJpegMetadata(jpeg, buildExif(md), buildGPanoXmp(md))) return fail(OS_ERR_INTERNAL, "metadata");
+    {
+      std::ofstream f(outputPath, std::ios::binary);
+      if (!f) return fail(OS_ERR_IO, "cannot write " + outputPath);
+      f.write((const char*)jpeg.data(), (std::streamsize)jpeg.size());
+      if (!f) return fail(OS_ERR_IO, "write failed: " + outputPath);
+    }
+    lap("write");
+    rep["output"] = {{"path", outputPath}, {"width", W}, {"height", H}, {"cropped_left", left},
+                     {"cropped_top", top}, {"cropped_width", crop.cols}, {"cropped_height", crop.rows},
+                     {"bytes", jpeg.size()}};
+    if (md.hasHeading) rep["output"]["pose_heading_deg"] = md.poseHeadingDeg;
+    rep["timings_ms"] = timings;
+    rep["ok"] = true;
+    progress(1.0, "done");
+    reportJson = rep.dump();
+    return OS_OK;
+  } catch (Cancelled&) {
+    return fail(OS_ERR_CANCELLED, "cancelled");
+  } catch (const cv::Exception& e) {
+    return fail(OS_ERR_INTERNAL, std::string("opencv: ") + e.what());
+  } catch (const std::exception& e) {
+    return fail(OS_ERR_INTERNAL, e.what());
+  }
+}
+
 }  // namespace os
