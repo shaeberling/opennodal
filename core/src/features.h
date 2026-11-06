@@ -18,6 +18,6 @@ class FeatureExtractor {
 
 // SIFT (patent-free since 2020, in OpenCV's main repository) with RootSIFT
 // descriptors, which match noticeably better under L2.
-std::unique_ptr<FeatureExtractor> createSiftExtractor(int maxFeatures);
+std::unique_ptr<FeatureExtractor> createSiftExtractor(int maxFeatures, double contrastThreshold = 0.02);
 
 }  // namespace os

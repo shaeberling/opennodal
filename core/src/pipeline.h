@@ -17,6 +17,7 @@ struct RegFrame {
   std::vector<Vec3> rays;  // unit camera rays of pts under the current intrinsics
   Mat3 R_imu = Mat3::Identity();  // world_from_camera from the IMU
   Mat3 R = Mat3::Identity();      // estimated world_from_camera
+  double focalScale = 1.0;        // per-frame focal multiplier (focus breathing)
   bool matched = false;           // has at least one verified pair
 };
 

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <opencv2/imgproc.hpp>
 
+#include "blend.h"
 #include "color.h"
 
 namespace os {
@@ -84,12 +85,12 @@ Footprint frameFootprint(const Canvas& c, const Mat3& R, const Intrinsics& K, cv
 
 Warped warpFrame(const cv::Mat& src8, const Canvas& c, const WarpParams& p, const Footprint& fp,
                  int extras) {
-  const bool withEdgeDist = extras & kWarpEdgeDist, withR2 = extras & kWarpR2;
+  const bool withEdgeDist = extras & kWarpEdgeDist, withR2 = extras & kWarpR2, enc16 = extras & kWarpEncode16;
   Warped w;
   w.fp = fp;
   if (fp.empty()) return w;
   const cv::Rect roi = fp.roi;
-  w.img.create(roi.size(), CV_32FC3);
+  w.img.create(roi.size(), enc16 ? CV_16SC3 : CV_32FC3);
   w.mask.create(roi.size(), CV_8U);
   if (withEdgeDist) w.edgeDist.create(roi.size(), CV_32F);
   if (withR2) w.r2.create(roi.size(), CV_32F);
@@ -137,11 +138,13 @@ Warped warpFrame(const cv::Mat& src8, const Canvas& c, const WarpParams& p, cons
         const uint8_t* s = out.ptr<uint8_t>(y);
         const float* px = mx.ptr<float>(y);
         const float* py = my.ptr<float>(y);
-        float* d = w.img.ptr<float>(tr.y + y) + 3 * tr.x;
+        float* d = enc16 ? nullptr : w.img.ptr<float>(tr.y + y) + 3 * tr.x;
+        short* d16 = enc16 ? w.img.ptr<short>(tr.y + y) + 3 * tr.x : nullptr;
         float* rr = withR2 ? w.r2.ptr<float>(tr.y + y) + tr.x : nullptr;
         for (int x = 0; x < tr.width; ++x) {
           if (px[x] < -50) {
-            d[3 * x] = d[3 * x + 1] = d[3 * x + 2] = 0;
+            if (d) d[3 * x] = d[3 * x + 1] = d[3 * x + 2] = 0;
+            else d16[3 * x] = d16[3 * x + 1] = d16[3 * x + 2] = 0;
             if (rr) rr[x] = 0;
             continue;
           }
@@ -149,9 +152,18 @@ Warped warpFrame(const cv::Mat& src8, const Canvas& c, const WarpParams& p, cons
           double r2 = (vig || rr) ? radius2(px[x], py[x], ss) : 0.0;
           if (rr) rr[x] = (float)r2;
           if (vig) inv = 1.0 / std::max(0.2, vignette(p.vig, r2));
-          d[3 * x] = (float)(lut[s[3 * x]] * p.gain[0] * inv);
-          d[3 * x + 1] = (float)(lut[s[3 * x + 1]] * p.gain[1] * inv);
-          d[3 * x + 2] = (float)(lut[s[3 * x + 2]] * p.gain[2] * inv);
+          float v0 = (float)(lut[s[3 * x]] * p.gain[0] * inv);
+          float v1 = (float)(lut[s[3 * x + 1]] * p.gain[1] * inv);
+          float v2 = (float)(lut[s[3 * x + 2]] * p.gain[2] * inv);
+          if (d) {
+            d[3 * x] = v0;
+            d[3 * x + 1] = v1;
+            d[3 * x + 2] = v2;
+          } else {
+            d16[3 * x] = encodeBlend(v0);
+            d16[3 * x + 1] = encodeBlend(v1);
+            d16[3 * x + 2] = encodeBlend(v2);
+          }
         }
       }
     }

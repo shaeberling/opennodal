@@ -67,13 +67,13 @@ struct WarpParams {
 
 struct Warped {
   Footprint fp;
-  cv::Mat img;   // CV_32FC3, linear light, gain/vignetting corrected
+  cv::Mat img;   // CV_32FC3, linear light, gain/vignetting corrected (CV_16SC3 blend encoding with kWarpEncode16)
   cv::Mat mask;  // CV_8U, 255 where the frame covers the canvas pixel
   cv::Mat edgeDist;  // CV_32F, distance (pixels, frame resolution) to the frame border; optional
   cv::Mat r2;        // CV_32F, normalised squared radius of the source pixel; optional
 };
 
-enum WarpExtras { kWarpEdgeDist = 1, kWarpR2 = 2 };
+enum WarpExtras { kWarpEdgeDist = 1, kWarpR2 = 2, kWarpEncode16 = 4 };
 
 // Warps an 8-bit sRGB frame onto its footprint. extras: WarpExtras bits.
 Warped warpFrame(const cv::Mat& src8, const Canvas& c, const WarpParams& p, const Footprint& fp,

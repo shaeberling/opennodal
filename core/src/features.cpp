@@ -8,10 +8,10 @@ namespace os {
 namespace {
 class SiftExtractor : public FeatureExtractor {
  public:
-  explicit SiftExtractor(int maxFeatures)
+  SiftExtractor(int maxFeatures, double contrast)
       // A low contrast threshold keeps features on dim walls and ceilings,
       // where the IMU prior then does the rest.
-      : sift_(cv::SIFT::create(maxFeatures, 3, 0.02, 10, 1.6)) {}
+      : sift_(cv::SIFT::create(maxFeatures, 3, contrast, 10, 1.6)) {}
 
   void detect(const cv::Mat& gray, std::vector<cv::KeyPoint>& kps, cv::Mat& desc) override {
     sift_->detectAndCompute(gray, cv::noArray(), kps, desc);
@@ -30,8 +30,8 @@ class SiftExtractor : public FeatureExtractor {
 };
 }  // namespace
 
-std::unique_ptr<FeatureExtractor> createSiftExtractor(int maxFeatures) {
-  return std::make_unique<SiftExtractor>(maxFeatures);
+std::unique_ptr<FeatureExtractor> createSiftExtractor(int maxFeatures, double contrastThreshold) {
+  return std::make_unique<SiftExtractor>(maxFeatures, contrastThreshold);
 }
 
 }  // namespace os

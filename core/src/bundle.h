@@ -16,6 +16,13 @@ struct BundleOptions {
   bool refineFocal = true;
   bool refineDistortion = true;
   bool refineExtrinsic = true;  // shared camera-to-IMU rotation
+  bool refineFrameFocal = true;  // per-frame focal scale (focus breathing)
+  double frameFocalSigma = 0.01; // prior: 1 %
+  // Relative IMU priors between consecutive shots (capture order): a gyro is
+  // accurate over the few seconds between two shots even when it has drifted
+  // overall, so a frame with no matches stays where its neighbours put it.
+  std::vector<std::pair<int, int>> sequence;  // (earlier, later) frame pairs
+  double imuRelSigmaRad = 0.009;              // ~0.5 deg
   int maxIterations = 50;
 };
 

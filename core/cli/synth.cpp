@@ -19,8 +19,10 @@ using namespace os;
 struct SynthOptions {
   int width = 1500, height = 2000;
   double hfov = 54, overlap = 0.3;
-  double imuNoiseDeg = 2.0;     // iid per frame
-  double imuDriftDeg = 0.0;     // random-walk step per frame
+  // A phone's game rotation vector: small per-shot noise (sensor noise, sync)
+  // plus slow drift that accumulates over the capture.
+  double imuNoiseDeg = 0.5;     // iid per frame
+  double imuDriftDeg = 0.3;     // random-walk step per frame
   double jitterDeg = 1.0;       // actual pose vs target (pointing error)
   double rollDeg = 2.0;
   double vignette = -0.3;
@@ -170,5 +172,20 @@ int cmdSynth(int argc, char** argv) {
   std::string err;
   int rc = synthesize(argv[0], argv[1], o, err);
   if (rc) fprintf(stderr, "%s\n", err.c_str());
+  return rc;
+}
+
+// For the tests: a synthetic session with the common defaults.
+int synthesizeForTest(const std::string& scene, const std::string& out, int w, int h, double imuNoise,
+                      double exposureEv, uint64_t seed) {
+  SynthOptions o;
+  o.width = w;
+  o.height = h;
+  o.imuNoiseDeg = imuNoise;
+  o.exposureSigmaEv = exposureEv;
+  o.seed = seed;
+  std::string err;
+  int rc = synthesize(scene, out, o, err);
+  if (rc) std::fprintf(stderr, "%s\n", err.c_str());
   return rc;
 }

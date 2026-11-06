@@ -55,6 +55,7 @@ add_library(opensphere_core STATIC
   src/cube.cpp
   src/features.cpp
   src/matching.cpp
+  src/memory.cpp
   src/metadata.cpp
   src/photometric.cpp
   src/planner.cpp
@@ -95,7 +96,7 @@ if(OPENSPHERE_BUILD_TOOLS)
 
   enable_testing()
   add_executable(opensphere_tests tests/test_main.cpp tests/test_geometry.cpp tests/test_metadata.cpp
-                 tests/test_pipeline.cpp)
+                 tests/test_pipeline.cpp cli/synth.cpp)
   target_include_directories(opensphere_tests PRIVATE src cli ${OPENSPHERE_ROOT}/third_party/eigen ${OPENSPHERE_ROOT}/third_party/nlohmann)
   target_compile_definitions(opensphere_tests PRIVATE EIGEN_MPL2_ONLY
     OPENSPHERE_TESTDATA="${OPENSPHERE_ROOT}/testdata")

@@ -19,6 +19,7 @@
 #include "color.h"
 #include "features.h"
 #include "matching.h"
+#include "memory.h"
 #include "metadata.h"
 #include "photometric.h"
 #include "pipeline.h"
@@ -111,10 +112,13 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
   };
   Progress progress(progressFn);
   std::map<std::string, double> timings;
+  std::map<std::string, double> memoryMb;
   auto t0 = Clock::now();
   auto lap = [&](const char* name) {
     auto t = Clock::now();
     timings[name] = std::chrono::duration<double, std::milli>(t - t0).count();
+    memoryMb[name] = residentBytes() / 1048576.0;
+    memoryMb[std::string(name) + "_peak"] = peakResidentBytes() / 1048576.0;
     t0 = t;
   };
   const int prevThreads = cv::getNumThreads();
@@ -150,6 +154,9 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     std::atomic<int> done{0}, loadErrors{0};
     std::atomic<bool> cancelled{false};
     std::mutex progressMutex;
+    // SIFT upsamples its input 2x internally (~300 MB at 1.2 MP), so only a
+    // couple of frames are registered at once; each still uses several threads.
+    const int regParallel = std::max(1, std::min(2, cv::getNumThreads()));
     cv::parallel_for_(cv::Range(0, N), [&](const cv::Range& r) {
       for (int i = r.start; i < r.end; ++i) {
         if (cancelled) return;
@@ -167,9 +174,14 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
         small[i] = loadScaled(path, fullSize, smallScale, false);
         std::vector<cv::KeyPoint> kps;
         cv::Mat desc;
-        thread_local std::unique_ptr<FeatureExtractor> local;
+        thread_local std::unique_ptr<FeatureExtractor> local, sensitive;
         if (!local) local = createSiftExtractor(preview ? 1000 : 1800);
         local->detect(gray, kps, desc);
+        if (kps.size() < 400) {
+          // Low texture (sky, ceilings): look again for faint structure.
+          if (!sensitive) sensitive = createSiftExtractor(preview ? 1000 : 1800, 0.004);
+          sensitive->detect(gray, kps, desc);
+        }
         F.desc = desc;
         F.pts.reserve(kps.size());
         for (const auto& kp : kps)
@@ -178,7 +190,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
         std::lock_guard<std::mutex> lk(progressMutex);
         if (progressFn && progressFn(0.30 * d / N, "register")) cancelled = true;
       }
-    });
+    }, regParallel);
     if (cancelled) throw Cancelled();
     progress(0.30, "register");
     if (loadErrors > 0) return fail(OS_ERR_IO, "could not read " + std::to_string(loadErrors.load()) + " frame(s)");
@@ -233,6 +245,21 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
           if (m.size() >= 8) rr = solve(m);
         }
         bool good = rr.inliers.size() >= 20 && rr.inliers.size() > 8 + 0.3 * m.size();
+        if (!good && useImu && m.size() >= 20) {
+          // Parallax (the lens moved between shots) spreads the inliers: retry looser,
+          // and let bundle adjustment's robust loss find the best compromise.
+          std::vector<Vec3> a(m.size()), b(m.size());
+          for (size_t k = 0; k < m.size(); ++k) {
+            a[k] = A.rays[m[k].first];
+            b[k] = B.rays[m[k].second];
+          }
+          auto loose = ransacRotation(a, b, thr * 3, 0.999, 1000, 4321 + c);
+          if (loose.inliers.size() >= 20 && loose.inliers.size() > 8 + 0.3 * m.size() &&
+              angleBetween(loose.R, Rimu) < deg2rad(10)) {
+            rr = loose;
+            good = true;
+          }
+        }
         if (!good) {
           auto mg = matchGlobal(A, B, 0.8);
           if (mg.size() >= 8) {
@@ -299,6 +326,17 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     }
     BundleOptions bo;
     bo.useImuPrior = useImu;
+    if (useImu) {
+      // Capture order: by timestamp when recorded, else as listed.
+      std::vector<int> order(N);
+      std::iota(order.begin(), order.end(), 0);
+      bool haveTime = true;
+      for (auto& f : S.frames) haveTime &= f.t_ns != 0;
+      if (haveTime)
+        std::stable_sort(order.begin(), order.end(),
+                         [&](int a, int b) { return S.frames[a].t_ns < S.frames[b].t_ns; });
+      for (int k = 0; k + 1 < N; ++k) bo.sequence.push_back({order[k], order[k + 1]});
+    }
     bo.cauchyPx = 2.0 / regScale;
     bo.refineExtrinsic = useImu && pairs.size() >= 6;
     BundleResult br = bundleAdjust(frames, pairs, K, bo);
@@ -311,10 +349,13 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
         size_t before = v.size();
         v.erase(std::remove_if(v.begin(), v.end(),
                                [&](const std::pair<int, int>& m) {
-                                 Vec3 wa = frames[pm.i].R * K.unproject(frames[pm.i].pts[m.first].x(),
-                                                                        frames[pm.i].pts[m.first].y());
-                                 Vec3 wb = frames[pm.j].R * K.unproject(frames[pm.j].pts[m.second].x(),
-                                                                        frames[pm.j].pts[m.second].y());
+                                 Intrinsics Ka = K, Kb = K;
+                                 Ka.f *= frames[pm.i].focalScale;
+                                 Kb.f *= frames[pm.j].focalScale;
+                                 Vec3 wa = frames[pm.i].R * Ka.unproject(frames[pm.i].pts[m.first].x(),
+                                                                         frames[pm.i].pts[m.first].y());
+                                 Vec3 wb = frames[pm.j].R * Kb.unproject(frames[pm.j].pts[m.second].x(),
+                                                                         frames[pm.j].pts[m.second].y());
                                  return (wa - wb).norm() > cut;
                                }),
                 v.end());
@@ -379,8 +420,9 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     for (int i = 0; i < N; ++i) {
       std::string reason;
       if (br.frameMatches[i] == 0) reason = useImu ? "unmatched" : "dropped";
-      else if (rmsPxReg[i] > 2.0 && rmsPxReg[i] > 2.5 * med) reason = "parallax";
+      else if (rmsPxReg[i] > 2.5 || (rmsPxReg[i] > 1.5 && rmsPxReg[i] > 3 * med)) reason = "parallax";
       json jf = {{"index", i}, {"target", S.frames[i].target}, {"matches", br.frameMatches[i]},
+                 {"focal_scale", frames[i].focalScale},
                  {"rms_deg", rad2deg(br.frameRmsRad[i])}, {"rms_px", rmsPxReg[i] / regScale},
                  {"flagged", !reason.empty()}, {"reason", reason}};
       Quat qo = worldFromDevice(frames[i].R);
@@ -393,23 +435,27 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       for (auto& f : S.frames) all &= f.has_gt;
       if (all) {
         // Best global alignment: average of R_est * R_gt^T, projected to SO(3).
+        // Fit on matched frames: unmatched ones sit at the IMU's error and would bias it.
         Mat3 M = Mat3::Zero();
-        for (int i = 0; i < N; ++i) M += frames[i].R * worldFromCamera(S.frames[i].q_gt).transpose();
+        for (int i = 0; i < N; ++i)
+          if (br.frameMatches[i] > 0) M += frames[i].R * worldFromCamera(S.frames[i].q_gt).transpose();
         Eigen::JacobiSVD<Mat3> svd(M, Eigen::ComputeFullU | Eigen::ComputeFullV);
         Mat3 D = Mat3::Identity();
         D(2, 2) = (svd.matrixU() * svd.matrixV().transpose()).determinant() < 0 ? -1 : 1;
         Mat3 A = svd.matrixU() * D * svd.matrixV().transpose();
-        double maxE = 0, sumE = 0;
+        double maxE = 0, sumE = 0, maxMatched = 0;
         for (int i = 0; i < N; ++i) {
           double e = rad2deg(angleBetween(frames[i].R, A * worldFromCamera(S.frames[i].q_gt)));
           jframes[i]["gt_error_deg"] = e;
           maxE = std::max(maxE, e);
+          if (br.frameMatches[i] > 0) maxMatched = std::max(maxMatched, e);
           sumE += e;
         }
         double imuMax = 0;
         for (int i = 0; i < N; ++i)
           imuMax = std::max(imuMax, rad2deg(angleBetween(worldFromCamera(S.frames[i].q), worldFromCamera(S.frames[i].q_gt))));
-        rep["ground_truth"] = {{"max_error_deg", maxE}, {"mean_error_deg", sumE / N}, {"imu_max_error_deg", imuMax}};
+        rep["ground_truth"] = {{"max_error_deg", maxE}, {"mean_error_deg", sumE / N}, {"imu_max_error_deg", imuMax},
+                               {"max_error_matched_deg", maxMatched}};
       }
     }
     rep["frames"] = jframes;
@@ -448,8 +494,9 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
           WarpParams wp;
           wp.R = frames[i].R;
           wp.K = Ks;
+          wp.K.f *= frames[i].focalScale;
           wp.cubic = false;
-          pw[i] = warpFrame(small[i], pc, wp, frameFootprint(pc, wp.R, Ks, small[i].size()), kWarpR2);
+          pw[i] = warpFrame(small[i], pc, wp, frameFootprint(pc, wp.R, wp.K, small[i].size()), kWarpR2);
         }
       });
       for (int i = 0; i < N; ++i) {
@@ -481,10 +528,11 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
         WarpParams wp;
         wp.R = frames[i].R;
         wp.K = Ks;
+        wp.K.f *= frames[i].focalScale;
         wp.cubic = false;
         for (int c = 0; c < 3; ++c) wp.gain[c] = corr[i][c];
         std::copy(vig, vig + 3, wp.vig);
-        sw[i] = warpFrame(small[i], sc, wp, frameFootprint(sc, wp.R, Ks, small[i].size()), kWarpEdgeDist);
+        sw[i] = warpFrame(small[i], sc, wp, frameFootprint(sc, wp.R, wp.K, small[i].size()), kWarpEdgeDist);
       }
     });
     std::vector<const Warped*> swp;
@@ -524,6 +572,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     const double frameScale = std::min(1.0, 1.25 * outPxPerRad / K.f);
     const Intrinsics Kb = scaled(K, frameScale);
     MultiBandBlender blender(canvas, levels);
+    if (getenv("OS_MEMTRACE")) fprintf(stderr, "\n[mem] blender created: %.0f MB live\n", heapInUseBytes() / 1048576.0);
     int blended = 0;
     for (int i = 0; i < N; ++i) {
       if (!include[i]) continue;
@@ -536,11 +585,12 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       WarpParams wp;
       wp.R = frames[i].R;
       wp.K = Kb;
+      wp.K.f *= frames[i].focalScale;
       wp.cubic = true;
       for (int c = 0; c < 3; ++c) wp.gain[c] = corr[i][c];
       std::copy(vig, vig + 3, wp.vig);
-      Footprint fp = frameFootprint(canvas, wp.R, Kb, img.size());
-      Warped w = warpFrame(img, canvas, wp, fp);
+      Footprint fp = frameFootprint(canvas, wp.R, wp.K, img.size());
+      Warped w = warpFrame(img, canvas, wp, fp, kWarpEncode16);
       img.release();
       cv::Mat weight(w.mask.size(), CV_8U, cv::Scalar(0));
       const double sx = (double)Ws / W, sy = (double)(Ws / 2) / H;
@@ -557,29 +607,54 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
         }
       }
       blender.feed(w.img, w.mask, weight, fp);
+      if (getenv("OS_MEMTRACE"))
+        fprintf(stderr, "[mem] after feed %d (roi %dx%d%s): %.0f MB\n", i, fp.roi.width, fp.roi.height,
+                fp.fullWidth ? " full" : "", heapInUseBytes() / 1048576.0);
       ++blended;
       progress(0.62 + 0.30 * blended / std::max(1, (int)swIdx.size()), "blend");
     }
+    lap("blend_feed");
     cv::Mat out16, covered;
     blender.finish(out16, covered);
     lap("blend");
 
     // ---------------------------------------------------------------- finish
-    cv::Mat out8(out16.size(), CV_8UC3);
+    cv::Mat out8;
     out16.convertTo(out8, CV_8UC3, 255.0 / kBlendScale);
     out16.release();
-    // Pixels never covered at full resolution but labelled: give them the nearest covered value.
+    // Holes: a small one at a pole (under the hand or tripod, a skipped zenith)
+    // is inpainted; anything bigger makes this a partial sphere, cropped below.
+    auto rowFractions = [&]() {
+      std::vector<double> f(H);
+      for (int y = 0; y < H; ++y) f[y] = cv::countNonZero(covered.row(y)) / (double)W;
+      return f;
+    };
+    auto latOf = [&](int y) { return 90.0 - (y + 0.5) / H * 180.0; };
+    std::vector<double> rowFrac = rowFractions();
+    int yt = H / 2, yb = H / 2 - 1;
+    while (yt > 0 && rowFrac[yt - 1] >= 0.995) --yt;
+    while (yb < H - 1 && rowFrac[yb + 1] >= 0.995) ++yb;
+    const double kFillFromLat = 60.0;
+    double topFrom = 91, bottomFrom = 91;
+    if (o.fill_nadir && rowFrac[H / 2] >= 0.995) {
+      if (yt > 0 && latOf(yt) >= kFillFromLat) topFrom = latOf(yt) - 1;
+      if (yb < H - 1 && -latOf(yb) >= kFillFromLat) bottomFrom = -latOf(yb) - 1;
+    }
     int filled = 0;
-    if (o.fill_nadir) filled = fillPoleHoles(out8, covered, 45.0);
+    if (topFrom < 91 || bottomFrom < 91) {
+      filled = fillPoleHoles(out8, covered, topFrom, bottomFrom);
+      rowFrac = rowFractions();
+    }
     rep["filled_pixels"] = filled;
     progress(0.96, "write");
 
-    // Crop rows (and a horizontal gap) that nothing covers: a partial sphere.
+    // Crop to rows that are (nearly) fully covered: a partial sphere.
+    const double maxFrac = *std::max_element(rowFrac.begin(), rowFrac.end());
+    const double need = 0.9 * maxFrac;
     int top = 0, bottom = H - 1;
-    auto rowCovered = [&](int y) { return cv::countNonZero(covered.row(y)) > W / 200; };
-    while (top < H && !rowCovered(top)) ++top;
-    while (bottom > top && !rowCovered(bottom)) --bottom;
-    if (top >= bottom) return fail(OS_ERR_INTERNAL, "nothing was stitched");
+    while (top < H && rowFrac[top] < need) ++top;
+    while (bottom > top && rowFrac[bottom] < need) --bottom;
+    if (maxFrac <= 0 || top >= bottom) return fail(OS_ERR_INTERNAL, "nothing was stitched");
     int left = 0, right = W - 1;
     {
       cv::Mat colCov;
@@ -655,6 +730,8 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
                      {"bytes", jpeg.size()}};
     if (md.hasHeading) rep["output"]["pose_heading_deg"] = md.poseHeadingDeg;
     rep["timings_ms"] = timings;
+    rep["memory_mb"] = memoryMb;
+    rep["peak_memory_mb"] = peakResidentBytes() / 1048576.0;
     rep["ok"] = true;
     progress(1.0, "done");
     reportJson = rep.dump();

@@ -98,9 +98,37 @@ cv::Mat findSeams(const std::vector<const Warped*>& frames, const Canvas& c, boo
   }
 
   cv::Mat bandId(H, W, CV_32S, cv::Scalar(-1));
+  // Canvas region two frames can share: rows in both, columns in both (unwrapped).
+  auto pairRegion = [&](int i, int j, int& y0, int& y1, int& x0, int& x1) {
+    const Footprint& a = frames[i]->fp;
+    const Footprint& b = frames[j]->fp;
+    y0 = std::max({0, a.roi.y, b.roi.y});
+    y1 = std::min({H, a.roi.y + a.roi.height, b.roi.y + b.roi.height});
+    if (!wrap || a.fullWidth || b.fullWidth) {
+      x0 = 0;
+      x1 = W;
+      if (!wrap) {
+        x0 = std::max(a.roi.x, b.roi.x);
+        x1 = std::min(a.roi.x + a.roi.width, b.roi.x + b.roi.width);
+      }
+      return;
+    }
+    int best = -1;
+    for (int s = -1; s <= 1; ++s) {
+      int lo = std::max(a.roi.x, b.roi.x + s * W), hi = std::min(a.roi.x + a.roi.width, b.roi.x + b.roi.width + s * W);
+      if (hi - lo > best) {
+        best = hi - lo;
+        x0 = lo;
+        x1 = hi;
+      }
+    }
+    if (best <= 0) x1 = x0;
+  };
   for (auto [i, j] : adj) {
     const View& A = views[i];
     const View& B = views[j];
+    int ry0, ry1, rx0, rx1;
+    pairRegion(i, j, ry0, ry1, rx0, rx1);
     // Band: pixels labelled i or j, covered by both, within bandPx of their shared boundary.
     std::vector<cv::Point> band;
     std::queue<std::pair<cv::Point, int>> q;
@@ -108,9 +136,10 @@ cv::Mat findSeams(const std::vector<const Warped*>& frames, const Canvas& c, boo
       int lx, ly;
       return A.at(x, y, W, wrap, lx, ly) && B.at(x, y, W, wrap, lx, ly);
     };
-    for (int y = 0; y < H; ++y) {
+    for (int y = ry0; y < ry1; ++y) {
       const uint16_t* L = labels.ptr<uint16_t>(y);
-      for (int x = 0; x < W; ++x) {
+      for (int ux = rx0; ux < rx1; ++ux) {
+        int x = wrap ? ((ux % W) + W) % W : ux;
         if (L[x] != i && L[x] != j) continue;
         for (int k = 0; k < 4; ++k) {
           int nx, ny;

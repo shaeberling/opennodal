@@ -17,15 +17,17 @@ static void capMaps(const Canvas& cap, int W, int H, cv::Mat& mx, cv::Mat& my) {
     for (int x = 0; x < cap.width; ++x) {
       double ex, ey;
       eq.pix(cap.dir(x, y), ex, ey);
-      mx.at<float>(y, x) = (float)ex + 2;  // +2: the wrap padding below
-      my.at<float>(y, x) = (float)ey + 2;
+      mx.at<float>(y, x) = (float)ex;
+      my.at<float>(y, x) = (float)std::clamp(ey, 0.0, H - 1.0);
     }
 }
 
-int fillPoleHoles(cv::Mat& img, cv::Mat& covered, double minAbsLatDeg) {
+int fillPoleHoles(cv::Mat& img, cv::Mat& covered, double topFromDeg, double bottomFromDeg) {
   const int W = img.cols, H = img.rows;
   int filled = 0;
   for (int top = 0; top < 2; ++top) {
+    const double minAbsLatDeg = top ? topFromDeg : bottomFromDeg;
+    if (minAbsLatDeg > 90) continue;
     // Rows of this cap that have holes.
     int r0 = top ? 0 : (int)std::floor(H * (0.5 + minAbsLatDeg / 180.0));
     int r1 = top ? (int)std::ceil(H * (0.5 - minAbsLatDeg / 180.0)) : H;
@@ -35,12 +37,10 @@ int fillPoleHoles(cv::Mat& img, cv::Mat& covered, double minAbsLatDeg) {
     const double maxZen = deg2rad(90.0 - minAbsLatDeg + 8.0);
     const int S = std::clamp((int)(2 * std::tan(maxZen) * W / (2 * kPi) / 2), 64, 2048);  // half resolution
     Canvas cap = Canvas::cap(top, S, maxZen);
-    cv::Mat padImg, padCov, mx, my, capImg, capCov;
-    cv::copyMakeBorder(img, padImg, 2, 2, 2, 2, cv::BORDER_WRAP);
-    cv::copyMakeBorder(covered, padCov, 2, 2, 2, 2, cv::BORDER_WRAP);
+    cv::Mat mx, my, capImg, capCov;
     capMaps(cap, W, H, mx, my);
-    cv::remap(padImg, capImg, mx, my, cv::INTER_LINEAR, cv::BORDER_REPLICATE);
-    cv::remap(padCov, capCov, mx, my, cv::INTER_NEAREST, cv::BORDER_REPLICATE);
+    cv::remap(img, capImg, mx, my, cv::INTER_LINEAR, cv::BORDER_WRAP);
+    cv::remap(covered, capCov, mx, my, cv::INTER_NEAREST, cv::BORDER_WRAP);
     cv::Mat hole = capCov == 0;
     // Anything outside the latitude limit is not ours to fill.
     for (int y = 0; y < S; ++y)

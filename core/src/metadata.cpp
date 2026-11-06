@@ -136,7 +136,11 @@ std::vector<uint8_t> buildExif(const PanoMetadata& m) {
   if (!m.make.empty()) ifd0.ascii(0x010F, m.make);
   if (!m.model.empty()) ifd0.ascii(0x0110, m.model);
   ifd0.shortv(0x0112, 1);
+  ifd0.rationals(0x011A, {{72, 1}});
+  ifd0.rationals(0x011B, {{72, 1}});
+  ifd0.shortv(0x0128, 2);
   if (!m.software.empty()) ifd0.ascii(0x0131, m.software);
+  ifd0.shortv(0x0213, 1);
   if (!m.dateTimeOriginal.empty()) ifd0.ascii(0x0132, m.dateTimeOriginal);
   ifds.push_back(Ifd());  // 1: Exif IFD
   ifds[0].pointer(0x8769, 1);
@@ -145,6 +149,9 @@ std::vector<uint8_t> buildExif(const PanoMetadata& m) {
     ifds[1].ascii(0x9003, m.dateTimeOriginal);
     ifds[1].ascii(0x9004, m.dateTimeOriginal);
   }
+  ifds[1].bytes(0x9101, 7, {1, 2, 3, 0});
+  ifds[1].bytes(0xA000, 7, {'0', '1', '0', '0'});
+  ifds[1].shortv(0xA001, 1);
   ifds[1].longv(0xA002, (uint32_t)m.croppedWidth);
   ifds[1].longv(0xA003, (uint32_t)m.croppedHeight);
   if (m.hasGps) {

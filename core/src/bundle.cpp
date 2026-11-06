@@ -2,6 +2,7 @@
 
 #include <Eigen/Cholesky>
 #include <Eigen/Dense>
+#include <algorithm>
 #include <cmath>
 
 namespace os {
@@ -10,7 +11,7 @@ namespace {
 
 struct Layout {
   int nFrames = 0;
-  int iF = -1, iK1 = -1, iK2 = -1, iC = -1;
+  int iF = -1, iK1 = -1, iK2 = -1, iC = -1, iS = -1;
   int n = 0;
 };
 
@@ -34,6 +35,10 @@ struct Problem {
       L.iC = n;
       n += 3;
     }
+    if (opt.refineFrameFocal) {
+      L.iS = n;
+      n += L.nFrames;
+    }
     L.n = n;
   }
 
@@ -43,7 +48,8 @@ struct Problem {
   }
 
   // Cost and (optionally) normal equations at the given state.
-  double evaluate(const Intrinsics& K, const Mat3& C, Eigen::MatrixXd* H, Eigen::VectorXd* g) const {
+  double evaluate(const Intrinsics& K, const Mat3& C, const std::vector<double>& sc, Eigen::MatrixXd* H,
+                  Eigen::VectorXd* g) const {
     if (H) {
       H->setZero(L.n, L.n);
       g->setZero(L.n);
@@ -51,47 +57,56 @@ struct Problem {
     const double c2 = opt.cauchyPx * opt.cauchyPx;
     double cost = 0;
     const double eps = 1e-6;
-    Intrinsics Kf = K, Kk1 = K, Kk2 = K;
-    Kf.f = K.f * (1 + eps);
-    Kk1.k1 = K.k1 + eps;
-    Kk2.k2 = K.k2 + eps;
-
-    std::vector<int> idx;
-    Eigen::Matrix<double, 3, Eigen::Dynamic> J;
     for (const PairMatch& pm : pairs) {
       const RegFrame& A = frames[pm.i];
       const RegFrame& B = frames[pm.j];
+      Intrinsics Ka = K, Kb = K;
+      Ka.f = K.f * sc[pm.i];
+      Kb.f = K.f * sc[pm.j];
+      // Perturbed copies for the numeric intrinsics Jacobian.
+      Intrinsics Kaf = Ka, Kbf = Kb, Ka1 = Ka, Kb1 = Kb, Ka2 = Ka, Kb2 = Kb;
+      Kaf.f *= 1 + eps;
+      Kbf.f *= 1 + eps;
+      Ka1.k1 += eps;
+      Kb1.k1 += eps;
+      Ka2.k2 += eps;
+      Kb2.k2 += eps;
       for (auto [ka, kb] : pm.inliers) {
         const Vec2& pa = A.pts[ka];
         const Vec2& pb = B.pts[kb];
-        Vec3 ua = K.unproject(pa.x(), pa.y()), ub = K.unproject(pb.x(), pb.y());
+        Vec3 ua = Ka.unproject(pa.x(), pa.y()), ub = Kb.unproject(pb.x(), pb.y());
         Vec3 wa = A.R * ua, wb = B.R * ub;
         Vec3 r = f0 * (wa - wb);
         double s2 = r.squaredNorm();
         cost += cauchy(s2);
         if (!H) continue;
         double w = 1.0 / (1.0 + s2 / c2);
-        // Columns: dA(3) dB(3) [f k1 k2]
-        Eigen::Matrix<double, 3, 9> Jl = Eigen::Matrix<double, 3, 9>::Zero();
+        // Columns: dA(3) dB(3) [f k1 k2] [sA sB]
+        Eigen::Matrix<double, 3, 11> Jl = Eigen::Matrix<double, 3, 11>::Zero();
         Jl.block<3, 3>(0, 0) = -f0 * skew(wa);
         Jl.block<3, 3>(0, 3) = f0 * skew(wb);
         int nl = 6;
-        int cols[9] = {3 * pm.i, 3 * pm.i + 1, 3 * pm.i + 2, 3 * pm.j, 3 * pm.j + 1, 3 * pm.j + 2, -1, -1, -1};
-        auto dInt = [&](const Intrinsics& Kp, double step) {
-          Vec3 dua = (Kp.unproject(pa.x(), pa.y()) - ua) / step;
-          Vec3 dub = (Kp.unproject(pb.x(), pb.y()) - ub) / step;
-          return Vec3(f0 * (A.R * dua - B.R * dub));
-        };
+        int cols[11] = {3 * pm.i, 3 * pm.i + 1, 3 * pm.i + 2, 3 * pm.j, 3 * pm.j + 1, 3 * pm.j + 2, -1, -1, -1, -1, -1};
+        Vec3 dfa = (Kaf.unproject(pa.x(), pa.y()) - ua) / eps;  // d ua / d(log f_a)
+        Vec3 dfb = (Kbf.unproject(pb.x(), pb.y()) - ub) / eps;
         if (L.iF >= 0) {
-          // Parameterised as f / f0, so the step in that unit is eps * K.f / f0.
-          Jl.col(nl) = dInt(Kf, eps * K.f / f0);
+          // Parameterised as f / f0: d(log f) = d(f/f0) * f0 / f.
+          double k = f0 / K.f;
+          Jl.col(nl) = f0 * k * (A.R * dfa - B.R * dfb);
           cols[nl++] = L.iF;
         }
         if (L.iK1 >= 0) {
-          Jl.col(nl) = dInt(Kk1, eps);
+          Jl.col(nl) = f0 * (A.R * (Ka1.unproject(pa.x(), pa.y()) - ua) - B.R * (Kb1.unproject(pb.x(), pb.y()) - ub)) / eps;
           cols[nl++] = L.iK1;
-          Jl.col(nl) = dInt(Kk2, eps);
+          Jl.col(nl) = f0 * (A.R * (Ka2.unproject(pa.x(), pa.y()) - ua) - B.R * (Kb2.unproject(pb.x(), pb.y()) - ub)) / eps;
           cols[nl++] = L.iK2;
+        }
+        if (L.iS >= 0) {
+          // d(log f_a) = d s_a / s_a.
+          Jl.col(nl) = f0 * (A.R * dfa) / sc[pm.i];
+          cols[nl++] = L.iS + pm.i;
+          Jl.col(nl) = -f0 * (B.R * dfb) / sc[pm.j];
+          cols[nl++] = L.iS + pm.j;
         }
         for (int x = 0; x < nl; ++x) {
           (*g)(cols[x]) += w * Jl.col(x).dot(r);
@@ -117,10 +132,37 @@ struct Problem {
           g->segment<3>(L.iC) += Jc.transpose() * e;
         }
       }
+      const double rs = 1.0 / opt.imuRelSigmaRad;
+      for (auto [a, b] : opt.sequence) {
+        const Mat3 M = C.transpose() * frames[a].R_imu.transpose() * frames[b].R_imu * C;
+        const Mat3 Rab = frames[a].R.transpose() * frames[b].R;
+        Vec3 e = logSO3(M.transpose() * Rab) * rs;
+        cost += e.squaredNorm();
+        if (!H) continue;
+        Mat3 Jb = M.transpose() * frames[a].R.transpose() * rs;
+        Mat3 Ja = -Jb;
+        H->block<3, 3>(3 * a, 3 * a) += Ja.transpose() * Ja;
+        H->block<3, 3>(3 * b, 3 * b) += Jb.transpose() * Jb;
+        H->block<3, 3>(3 * a, 3 * b) += Ja.transpose() * Jb;
+        H->block<3, 3>(3 * b, 3 * a) += Jb.transpose() * Ja;
+        g->segment<3>(3 * a) += Ja.transpose() * e;
+        g->segment<3>(3 * b) += Jb.transpose() * e;
+      }
     } else if (L.nFrames > 0) {
       // Gauge: hold frame 0 still.
       if (H) {
         for (int k = 0; k < 3; ++k) (*H)(k, k) += 1e12;
+      }
+    }
+    if (L.iS >= 0) {
+      const double sw = 1.0 / opt.frameFocalSigma;
+      for (int i = 0; i < L.nFrames; ++i) {
+        double e = (sc[i] - 1.0) * sw;
+        cost += e * e;
+        if (H) {
+          (*H)(L.iS + i, L.iS + i) += sw * sw;
+          (*g)(L.iS + i) += sw * e;
+        }
       }
     }
     // Keep distortion small unless the data asks for it.
@@ -146,9 +188,11 @@ BundleResult bundleAdjust(std::vector<RegFrame>& frames, std::vector<PairMatch>&
   const double f0 = K.f;
   Problem P(frames, pairs, opt, f0);
   Mat3 C = Mat3::Identity();
+  std::vector<double> sc(frames.size());
+  for (size_t i = 0; i < frames.size(); ++i) sc[i] = frames[i].focalScale;
   Eigen::MatrixXd H;
   Eigen::VectorXd g;
-  double cost = P.evaluate(K, C, &H, &g);
+  double cost = P.evaluate(K, C, sc, &H, &g);
   res.initialCost = cost;
   double lambda = 1e-3;
   for (int it = 0; it < opt.maxIterations; ++it) {
@@ -171,12 +215,16 @@ BundleResult bundleAdjust(std::vector<RegFrame>& frames, std::vector<PairMatch>&
     }
     Mat3 Cn = C;
     if (P.L.iC >= 0) Cn = C * expSO3(dx.segment<3>(P.L.iC));
-    double ncost = P.evaluate(Kn, Cn, nullptr, nullptr);
+    std::vector<double> scn = sc;
+    if (P.L.iS >= 0)
+      for (size_t i = 0; i < frames.size(); ++i) scn[i] = std::clamp(sc[i] + dx(P.L.iS + i), 0.8, 1.25);
+    double ncost = P.evaluate(Kn, Cn, scn, nullptr, nullptr);
     if (ncost < cost && Kn.f > 0.2 * f0) {
       double rel = (cost - ncost) / std::max(cost, 1e-12);
       K = Kn;
       C = Cn;
-      cost = P.evaluate(K, C, &H, &g);
+      sc = scn;
+      cost = P.evaluate(K, C, sc, &H, &g);
       lambda = std::max(lambda / 3, 1e-9);
       if (rel < 1e-9 || dx.norm() < 1e-10) break;
     } else {
@@ -187,14 +235,18 @@ BundleResult bundleAdjust(std::vector<RegFrame>& frames, std::vector<PairMatch>&
   }
   res.finalCost = cost;
   res.extrinsic = C;
+  for (size_t i = 0; i < frames.size(); ++i) frames[i].focalScale = sc[i];
 
   // Per-frame angular residuals.
   std::vector<double> sum(frames.size(), 0);
   res.frameMatches.assign(frames.size(), 0);
   for (const PairMatch& pm : pairs) {
+    Intrinsics Ka = K, Kb = K;
+    Ka.f *= sc[pm.i];
+    Kb.f *= sc[pm.j];
     for (auto [ka, kb] : pm.inliers) {
-      Vec3 wa = frames[pm.i].R * K.unproject(frames[pm.i].pts[ka].x(), frames[pm.i].pts[ka].y());
-      Vec3 wb = frames[pm.j].R * K.unproject(frames[pm.j].pts[kb].x(), frames[pm.j].pts[kb].y());
+      Vec3 wa = frames[pm.i].R * Ka.unproject(frames[pm.i].pts[ka].x(), frames[pm.i].pts[ka].y());
+      Vec3 wb = frames[pm.j].R * Kb.unproject(frames[pm.j].pts[kb].x(), frames[pm.j].pts[kb].y());
       double e2 = (wa - wb).squaredNorm();
       sum[pm.i] += e2;
       sum[pm.j] += e2;
