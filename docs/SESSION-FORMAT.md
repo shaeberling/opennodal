@@ -1,0 +1,124 @@
+# Capture sessions and conventions
+
+A session is a directory. The capture app writes it; the stitching core reads it. It can
+be re-stitched at any time and resumed by appending frames.
+
+```
+<session>/
+  session.json        what was captured, and how
+  frames/0001.jpg     full-resolution frames, upright portrait
+  frames/0002.jpg
+  pano.jpg            the stitched result (written by the app after os_stitch)
+  preview.jpg         the fast preview stitch
+  report.json         the last stitch report
+```
+
+## Frames
+
+The core opens every frame with EXIF orientation applied, so a frame may be stored sensor-side
+up with an EXIF Orientation tag, or already rotated. After that rotation it must be **upright
+portrait**: the top of the image is the top of the phone (device +Y). `camera.image_width` and
+`camera.image_height` describe that upright image.
+
+## Coordinate frames
+
+| Frame | Axes | Notes |
+| --- | --- | --- |
+| World | X, Y horizontal, Z up; right-handed | yaw is arbitrary: Android `GAME_ROTATION_VECTOR`, iOS `.xArbitraryCorrectedZVertical`; gravity is −Z |
+| Device | X right, Y up (top of phone), Z out of the screen | the Android and iOS sensor convention, natural portrait |
+| Camera | x right, y down, z forward (OpenCV) | back camera: camera = device (X, −Y, −Z) |
+
+Orientations are **world_from_device quaternions `[w, x, y, z]`**: `v_world = q · v_device · q⁻¹`.
+A camera ray `r_cam = K⁻¹ [u, v, 1]ᵀ` points along `R_wd · diag(1, −1, −1) · r_cam` in the world.
+
+Yaw and pitch of a direction `d`: `yaw = atan2(d.x, d.y)` (clockwise from +Y seen from above, so
++90° is +X — the same sense as a compass heading), `pitch = asin(d.z)`.
+
+### Equirectangular output
+
+Pixel `(u, v)` of a `W × W/2` image: `yaw = (u + 0.5) / W · 360° − 180°`,
+`pitch = 90° − (v + 0.5) / H · 180°`. The image centre looks along world +Y; with
+`recenter_yaw` the stitcher first rotates the world about Z so +Y is the first horizon frame's
+optical axis. The stitcher also levels the sphere, so world Z is gravity-up in the output.
+
+### Cube faces (viewer)
+
+Face pixel `(i, j)` of an `N × N` face, `s = 2(i + 0.5)/N − 1`, `t = 2(j + 0.5)/N − 1`:
+
+| Face | Direction (unnormalised) |
+| --- | --- |
+| `py` (front) | `( s,  1, −t)` |
+| `px` (right) | `( 1, −s, −t)` |
+| `ny` (back)  | `(−s, −1, −t)` |
+| `nx` (left)  | `(−1,  s, −t)` |
+| `pz` (up)    | `( s,  t,  1)` — its bottom edge meets the top of `py` |
+| `nz` (down)  | `( s, −t, −1)` — its top edge meets the bottom of `py` |
+
+## session.json
+
+```json
+{
+  "version": 1,
+  "id": "20261105-235000",
+  "created": "2026-11-05T23:50:00Z",
+  "device": { "platform": "android", "make": "Google", "model": "Pixel 9", "simulated": false },
+  "app_version": "0.1.0",
+  "camera": {
+    "image_width": 3000, "image_height": 4000,
+    "focal_px": 3105.2,
+    "cx": 1500.0, "cy": 2000.0,
+    "intrinsics_source": "lens_intrinsic_calibration",
+    "focal_mm": 6.9, "focal_35mm": 26
+  },
+  "plan": { "hfov_deg": 54.0, "vfov_deg": 69.0, "overlap": 0.3, "zenith_shots": 1, "nadir_shots": 1 },
+  "exposure_lock": true,
+  "north_heading_of_y_deg": 123.4,
+  "location": { "lat": 47.37, "lon": 8.54, "alt": 408.0 },
+  "frames": [
+    {
+      "file": "frames/0001.jpg",
+      "target": 12,
+      "t_ns": 1234567890123,
+      "q": [0.70710678, 0.70710678, 0.0, 0.0],
+      "exposure_s": 0.008,
+      "iso": 50,
+      "captured": "2026-11-05T23:50:04Z"
+    }
+  ]
+}
+```
+
+| Field | Required | Meaning |
+| --- | --- | --- |
+| `camera.image_width/height` | yes | upright portrait frame size in pixels |
+| `camera.focal_px` | yes | focal length in pixels at that size (best guess; bundle adjustment refines it) |
+| `camera.cx/cy` | no | principal point; default is the image centre |
+| `frames[].q` | yes | world_from_device at the exposure midpoint |
+| `frames[].t_ns` | no | exposure-midpoint timestamp, sensor clock |
+| `frames[].exposure_s`, `iso` | no | used as the prior for gain compensation (exposure × ISO) |
+| `frames[].target` | no | index into the plan's target list, for retakes |
+| `exposure_lock` | no | written to GPano `ExposureLockUsed` |
+| `north_heading_of_y_deg` | no | compass heading of world +Y; gives GPano `PoseHeadingDegrees` |
+| `location` | no | written to EXIF GPS when present |
+| `ground_truth.q` | no | synthetic sessions only: the true world_from_device per frame, for scoring |
+
+Frames may repeat a target (a retake); the stitcher uses every frame listed. To drop a frame,
+remove it from `frames`.
+
+## report.json
+
+Written by `os_stitch` (also returned in its buffer):
+
+```json
+{
+  "ok": true,
+  "output": { "width": 8192, "height": 4096, "cropped_top": 0, "cropped_height": 4096 },
+  "intrinsics": { "focal_px": 3101.7, "k1": -0.012, "k2": 0.003 },
+  "frames": [ { "index": 0, "matches": 812, "rms_deg": 0.04, "flagged": false, "reason": "" } ],
+  "pairs": 71,
+  "timings_ms": { "register": 2100, "align": 180, "photometric": 400, "seams": 900, "blend": 5200, "write": 700 }
+}
+```
+
+`flagged: true` means the frame's alignment residual is high (parallax, motion blur) or it has
+too few matches; the app offers a retake of its `target`.

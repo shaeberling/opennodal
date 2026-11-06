@@ -1,0 +1,152 @@
+/*
+ * OpenSphere stitching core — the whole binding surface.
+ *
+ * Kotlin reaches this through JNI on Android and cinterop on iOS; the desktop
+ * CLI calls it directly. Everything is plain C so both bindings stay tiny.
+ *
+ * Conventions (see docs/SESSION-FORMAT.md for the long version):
+ *  - World frame: right-handed, Z up (gravity is -Z), X/Y horizontal with an
+ *    arbitrary yaw (Android GAME_ROTATION_VECTOR, iOS xArbitraryCorrectedZVertical).
+ *  - Device frame: X right, Y up, Z out of the screen, phone in its natural
+ *    portrait orientation (the Android and iOS sensor convention).
+ *  - Quaternions are world_from_device, stored (w, x, y, z).
+ *  - Frames are upright portrait images; the back camera looks along device -Z.
+ *    Camera frame (OpenCV): x right, y down, z forward = device (X, -Y, -Z).
+ *  - Angles are degrees at this boundary.
+ */
+#ifndef OPENSPHERE_H
+#define OPENSPHERE_H
+
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define OS_OK 0
+#define OS_ERR_ARGS -1
+#define OS_ERR_IO -2
+#define OS_ERR_SESSION -3
+#define OS_ERR_CANCELLED -4
+#define OS_ERR_INTERNAL -5
+#define OS_ERR_TOO_FEW_FRAMES -6
+
+/** Version string of the core, e.g. "0.1.0". */
+const char* os_version(void);
+
+/* ------------------------------------------------------------------------ */
+/* Capture planning                                                          */
+/* ------------------------------------------------------------------------ */
+
+typedef struct {
+  double yaw_deg;    /* azimuth of the optical axis, clockwise from world +Y seen from above (+90 = +X), [-180, 180) */
+  double pitch_deg;  /* elevation of the optical axis, +90 = zenith */
+  int row;           /* 0 = zenith row, increasing downwards */
+  int index_in_row;
+} os_target;
+
+/**
+ * Computes capture targets for a camera with the given portrait FOV.
+ * hfov/vfov are the full horizontal/vertical FOV of the upright portrait image.
+ * overlap is the fraction (0.3 = 30 %). zenith_shots and nadir_shots are 0..2.
+ * Writes at most max_out targets and returns how many the plan has (which may
+ * exceed max_out; call again with a bigger buffer). Order: zenith row first,
+ * then rows top to bottom, then nadir, each row by increasing yaw.
+ */
+int os_plan_targets(double hfov_deg, double vfov_deg, double overlap,
+                    int zenith_shots, int nadir_shots,
+                    os_target* out, int max_out);
+
+/* ------------------------------------------------------------------------ */
+/* Stitching                                                                 */
+/* ------------------------------------------------------------------------ */
+
+typedef struct {
+  int output_width;       /* equirectangular width; height = width / 2. 0 = 8192 */
+  int preview;            /* 1 = fast preview: low resolution, Voronoi seams, fewer bands */
+  int recenter_yaw;       /* 1 = rotate so the first horizon frame faces the image centre */
+  int use_imu_prior;      /* 1 = use the recorded orientations (normal); 0 = images only */
+  int seam_mode;          /* 0 = graph cut (default), 1 = Voronoi (distance transform) */
+  int photometric;        /* 1 = vignetting + exposure/colour gain compensation */
+  int blend_bands;        /* multi-band levels; 0 = automatic */
+  int pole_blend;         /* 1 = blend caps beyond +-60 deg in a polar projection */
+  int fill_nadir;         /* 1 = inpaint the uncovered nadir hole */
+  int jpeg_quality;       /* 0 = 92 */
+  int num_threads;        /* 0 = all cores */
+  int max_registration_pixels; /* 0 = 1.2 MP */
+  const char* software;   /* written as CaptureSoftware/StitchingSoftware; NULL = "OpenSphere <ver>" */
+  const char* debug_dir;  /* NULL, or a directory for intermediate images */
+} os_stitch_options;
+
+/** Fills opts with the defaults described above. */
+void os_default_stitch_options(os_stitch_options* opts);
+
+/**
+ * Progress callback: fraction in [0, 1] over the whole stitch and a short
+ * stage name ("register", "align", "photometric", "seams", "blend", "write").
+ * Return non-zero to cancel; os_stitch then returns OS_ERR_CANCELLED.
+ * Called on the stitching thread.
+ */
+typedef int (*os_progress_cb)(void* user, double fraction, const char* stage);
+
+/**
+ * Stitches the session in session_dir (which holds session.json) into an
+ * equirectangular JPEG with GPano XMP and EXIF at output_path.
+ *
+ * If report_json is non-NULL a JSON report is written into it (truncated to
+ * report_capacity - 1 bytes, always NUL-terminated): per-frame residuals,
+ * flags for frames that should be retaken, recovered intrinsics, timings.
+ * Returns OS_OK or a negative OS_ERR_* code; on error the report holds
+ * {"error": "..."}.
+ */
+int os_stitch(const char* session_dir, const char* output_path,
+              const os_stitch_options* opts, os_progress_cb progress, void* user,
+              char* report_json, int report_capacity);
+
+/* ------------------------------------------------------------------------ */
+/* Simulated camera (desktop tests, emulator / simulator demo mode)          */
+/* ------------------------------------------------------------------------ */
+
+typedef struct os_sim os_sim;
+
+typedef struct {
+  int width, height;      /* upright portrait image size of a captured frame */
+  double hfov_deg;        /* horizontal FOV of that image */
+  double vignetting;      /* strength a in V(r) = 1 + a r^2 (+ a/2 r^4), r = 1 at the corner; e.g. -0.3 */
+  double noise_sigma;     /* additive Gaussian noise in 8-bit units */
+  int jpeg_quality;
+} os_sim_options;
+
+/** Opens an equirectangular image as the scene. NULL on failure. */
+os_sim* os_sim_open(const char* equirect_path, const os_sim_options* opts);
+void os_sim_close(os_sim* sim);
+
+/**
+ * Renders the view for orientation q (world_from_device, w x y z) into an RGBA
+ * buffer of width x height (any size; e.g. a small live preview). exposure is
+ * a linear gain (1 = as recorded). Returns OS_OK.
+ */
+int os_sim_render_rgba(os_sim* sim, const double q[4], double exposure,
+                       int width, int height, uint8_t* rgba_out);
+
+/** Captures a full-size frame (opts width x height) to a JPEG file. */
+int os_sim_capture_jpeg(os_sim* sim, const double q[4], double exposure,
+                        const char* jpeg_path);
+
+/* ------------------------------------------------------------------------ */
+/* Viewer support                                                            */
+/* ------------------------------------------------------------------------ */
+
+/**
+ * Converts an equirectangular JPEG into six cube faces of face_size pixels,
+ * written as <out_prefix>{px,nx,py,ny,pz,nz}.jpg. Faces are in the
+ * panorama's frame: +X/-X/+Y/-Y horizontal, +Z up, image centre = +Y.
+ * Face orientation follows docs/SESSION-FORMAT.md ("Cube faces").
+ */
+int os_equirect_to_cube(const char* equirect_path, int face_size, const char* out_prefix);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* OPENSPHERE_H */

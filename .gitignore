@@ -1,0 +1,23 @@
+# Build output
+build/
+.gradle/
+.kotlin/
+local.properties
+*.iml
+.idea/
+.cxx/
+DerivedData/
+xcuserdata/
+.DS_Store
+
+# Fetched / built third-party code (scripts/fetch-deps.sh, scripts/build-opencv.sh)
+third_party/src/
+third_party/build/
+third_party/opencv/
+third_party/eigen/
+
+# Downloaded test data (scripts/fetch-testdata.sh) and generated sessions
+testdata/scenes/
+testdata/sessions/
+testdata/out/
+testdata/passta/
