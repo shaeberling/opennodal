@@ -9,6 +9,7 @@ import com.saschah.opensphere.core.errorName
 import com.saschah.opensphere.platform.Platform
 import com.saschah.opensphere.platform.beginBackgroundWork
 import com.saschah.opensphere.session.SessionInfo
+import com.saschah.opensphere.session.SessionLog
 import com.saschah.opensphere.session.SessionStore
 import com.saschah.opensphere.session.StitchReport
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +19,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import okio.FileSystem
 
 enum class StitchPhase { PREVIEW, FULL, DONE, FAILED, CANCELLED }
 
@@ -80,6 +82,9 @@ object StitchJobs {
     ) {
         val software = "OpenSphere $VERSION_NAME"
         store.ensureDir(info.viewDir)
+        val log = SessionLog(info.dir)
+        log.log("Stitch", "start: ${info.session.frames.size} frames, full width $fullWidth" + if (previewOnly) ", preview only" else "")
+        val stages = StageLog(log)
 
         // 1. Preview.
         val preview = core.stitch(
@@ -88,6 +93,7 @@ object StitchJobs {
         ) { f, stage ->
             state.value = state.value?.copy(fraction = f, stage = stage)
             notify("Preview: $stage", f * 0.2)
+            stages.stage("preview", stage)
             cancelRequested
         }
         val previewReport = StitchReport.parse(preview.reportJson)
@@ -95,7 +101,10 @@ object StitchJobs {
             fail(info, preview.code, previewReport, preview.reportJson)
             return
         }
+        stages.done("preview", preview.reportJson)
         store.writeText(info.reportPath, preview.reportJson)
+        // Kept apart too: the full stitch overwrites report.json.
+        store.writeText(info.dir / "report-preview.json", preview.reportJson)
         core.equirectToCube(info.previewPath.toString(), PREVIEW_FACE, (info.viewDir / "preview_").toString())
         state.value = state.value?.copy(
             phase = if (previewOnly) StitchPhase.DONE else StitchPhase.FULL,
@@ -111,6 +120,7 @@ object StitchJobs {
         ) { f, stage ->
             state.value = state.value?.copy(fraction = f, stage = stage)
             notify("Full resolution: $stage", 0.2 + f * 0.8)
+            stages.stage("full", stage)
             cancelRequested
         }
         val fullReport = StitchReport.parse(full.reportJson)
@@ -118,6 +128,7 @@ object StitchJobs {
             fail(info, full.code, fullReport ?: previewReport, full.reportJson)
             return
         }
+        stages.done("full", full.reportJson)
         store.writeText(info.reportPath, full.reportJson)
         core.equirectToCube(info.panoPath.toString(), FULL_FACE, (info.viewDir / "full_").toString())
         state.value = state.value?.copy(
@@ -127,11 +138,41 @@ object StitchJobs {
     }
 
     private fun fail(info: SessionInfo, code: Int, report: StitchReport?, raw: String) {
-        Platform.log("Stitch", "stitch failed ($code): $raw")
+        SessionLog(info.dir).log("Stitch", "stitch failed (${errorName(code)}, $code): ${report?.error}")
+        // The report of a failed stitch says why; report.json keeps the last good one.
+        try {
+            FileSystem.SYSTEM.write(info.dir / "report-failed.json") { writeUtf8(raw) }
+        } catch (e: Exception) {
+            Platform.log("Stitch", "could not keep the failed report: $e")
+        }
         state.value = state.value?.copy(
             phase = if (code == OS_ERR_CANCELLED) StitchPhase.CANCELLED else StitchPhase.FAILED,
             error = report?.error ?: errorName(code),
             report = report ?: state.value?.report,
         )
+    }
+}
+
+/** Logs each stage of a stitch once, with how long the previous one took. */
+private class StageLog(private val log: SessionLog) {
+    private var current: String? = null
+    private var since = Platform.nowNs()
+    private var start = Platform.nowNs()
+
+    fun stage(phase: String, stage: String) {
+        if (stage == current) return
+        val now = Platform.nowNs()
+        current?.let { log.log("Stitch", "$phase: $it took ${(now - since) / 1_000_000} ms") }
+        current = stage
+        since = now
+    }
+
+    fun done(phase: String, reportJson: String) {
+        stage(phase, "")
+        current = null
+        val now = Platform.nowNs()
+        log.log("Stitch", "$phase: done in ${(now - start) / 1_000_000} ms total; report ${reportJson.length} bytes")
+        start = now
+        since = now
     }
 }

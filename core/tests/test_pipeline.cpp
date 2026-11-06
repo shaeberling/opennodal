@@ -2,6 +2,8 @@
 #include <filesystem>
 #include <fstream>
 #include <json.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/core.hpp>
 
 #include "geometry.h"
 #include "opensphere/opensphere.h"
@@ -85,5 +87,57 @@ TEST(register_pair_recovers_rotation_through_imu_drift) {
   double err = os::rad2deg(got.angularDistance(want));
   std::fprintf(stderr, "  %d inliers, error %.3f deg\n", n, err);
   CHECK(err < 0.1);
+  std::filesystem::remove_all(dir);
+}
+
+// Three shots of the same view (a manual shutter pressed without turning, or an
+// emulator whose camera cannot move): no rotation between frames leaves the focal
+// length unobservable, and the bundle once ran it off to 8e9 px and failed in
+// cv::resize. The stitch must keep the camera's focal and succeed.
+TEST(frames_without_rotation_keep_the_focal_length) {
+  std::string scene = std::string(OPENSPHERE_TESTDATA) + "/scenes/canary_wharf.jpg";
+  if (!std::filesystem::exists(scene)) return;
+  std::string dir = std::filesystem::temp_directory_path().string() + "/opensphere_test_still";
+  std::filesystem::remove_all(dir);
+  CHECK(synthesizeForTest(scene, dir, 450, 600, 0.0, 0.0, 7) == 0);
+  nlohmann::json j;
+  {
+    std::ifstream in(dir + "/session.json");
+    j = nlohmann::json::parse(in);
+  }
+  cv::Mat first = cv::imread(dir + "/frames/0001.jpg");
+  cv::RNG rng(42);
+  auto frames = nlohmann::json::array();
+  for (int k = 0; k < 3; ++k) {
+    nlohmann::json f = j["frames"][0];
+    char name[32];
+    std::snprintf(name, sizeof name, "frames/still%d.jpg", k + 1);
+    cv::Mat noisy;
+    first.convertTo(noisy, CV_16S);
+    cv::Mat n(noisy.size(), noisy.type());
+    rng.fill(n, cv::RNG::NORMAL, 0, 3);
+    noisy += n;
+    noisy.convertTo(noisy, CV_8U);
+    cv::imwrite(dir + "/" + name, noisy);
+    f["file"] = name;
+    f["t_ns"] = (int64_t)f.value("t_ns", (int64_t)0) + k * 2000000000LL;
+    frames.push_back(f);
+  }
+  j["frames"] = frames;
+  j.erase("ground_truth");
+  {
+    std::ofstream out(dir + "/session.json");
+    out << j.dump();
+  }
+  os_stitch_options o;
+  os_default_stitch_options(&o);
+  o.output_width = 1024;
+  std::string report(1 << 20, '\0');
+  int rc = os_stitch(dir.c_str(), (dir + "/pano.jpg").c_str(), &o, nullptr, nullptr, report.data(), (int)report.size());
+  auto r = nlohmann::json::parse(report.c_str());
+  std::fprintf(stderr, "  rc %d, focal %.1f (camera %.1f)\n", rc, (double)r["intrinsics"]["focal_px"],
+               (double)r["intrinsics"]["focal_px_initial"]);
+  CHECK(rc == OS_OK);
+  CHECK(std::abs((double)r["intrinsics"]["focal_px"] / (double)r["intrinsics"]["focal_px_initial"] - 1) < 0.02);
   std::filesystem::remove_all(dir);
 }

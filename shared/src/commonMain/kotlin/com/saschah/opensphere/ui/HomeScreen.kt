@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -73,7 +75,7 @@ fun HomeScreen(graph: AppGraph, nav: Navigator) {
         } else {
             LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(sessions, key = { it.id }) { s ->
-                    SessionCard(s, nav, onDelete = {
+                    SessionCard(graph, s, nav, onDelete = {
                         graph.store.delete(s.id)
                         refresh++
                     })
@@ -85,8 +87,11 @@ fun HomeScreen(graph: AppGraph, nav: Navigator) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SessionCard(s: SessionInfo, nav: Navigator, onDelete: () -> Unit) {
+private fun SessionCard(graph: AppGraph, s: SessionInfo, nav: Navigator, onDelete: () -> Unit) {
+    var exporting by remember { mutableStateOf(false) }
+    if (exporting) ExportDialog(graph, s) { exporting = false }
     val hasPano = s.panoPath.exists() || s.previewPath.exists()
     val thumb by produceState<ImageBitmap?>(null, s.id) {
         value = withContext(Dispatchers.Default) {
@@ -109,10 +114,11 @@ private fun SessionCard(s: SessionInfo, nav: Navigator, onDelete: () -> Unit) {
             val sim = if (s.session.device.simulated) " · simulated" else ""
             Text("${s.session.frames.size} frames$sim" + if (running) " · stitching" else if (hasPano) " · stitched" else "",
                 style = MaterialTheme.typography.bodySmall)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { nav.push(Screen.Viewer(s.id)) }, enabled = hasPano) { Text("View") }
                 TextButton(onClick = { nav.push(Screen.Capture(s.id)) }) { Text("Continue") }
                 TextButton(onClick = { nav.push(Screen.Stitch(s.id)) }, enabled = s.session.frames.size >= 2) { Text("Stitch") }
+                TextButton(onClick = { exporting = true }, enabled = !running) { Text("Export") }
                 TextButton(onClick = onDelete, enabled = !running) { Text("Delete") }
             }
         }

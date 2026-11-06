@@ -2,6 +2,7 @@ package com.saschah.opensphere.platform
 
 import android.Manifest
 import android.app.ActivityManager
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -9,6 +10,10 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
+import android.hardware.Sensor
+import android.hardware.SensorManager
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
 import android.os.Build
 import android.os.Environment
 import android.os.SystemClock
@@ -43,6 +48,8 @@ actual object Platform {
             Build.PRODUCT.contains("sdk")
 
     actual fun appDataDir(): Path = appContext.filesDir.toOkioPath()
+
+    actual fun cacheDir(): Path = appContext.cacheDir.toOkioPath()
 
     actual fun simScenePath(): String? {
         // os_sim_open wants a path, and assets are not files: copy it out once.
@@ -100,14 +107,120 @@ actual fun rgbaToImageBitmap(rgba: ByteArray, width: Int, height: Int): ImageBit
     return bmp.asImageBitmap()
 }
 
-actual fun shareImage(path: String) {
-    val uri = FileProvider.getUriForFile(appContext, "com.saschah.opensphere.files", File(path))
+actual fun shareImage(path: String) = shareFile(path, "image/jpeg", "Share photo sphere")
+
+actual fun shareFile(path: String, mimeType: String, title: String) {
+    val file = File(path)
+    val uri = FileProvider.getUriForFile(appContext, "com.saschah.opensphere.files", file)
     val send = Intent(Intent.ACTION_SEND).apply {
-        type = "image/jpeg"
+        type = mimeType
         putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_SUBJECT, file.name)
+        // The chooser passes the read grant on only for URIs in the ClipData.
+        clipData = ClipData.newRawUri(file.name, uri)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    appContext.startActivity(Intent.createChooser(send, "Share photo sphere").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    appContext.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}
+
+actual fun downscaleJpeg(src: String, dst: String, maxDim: Int, quality: Int): Boolean = try {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(src, bounds)
+    val w = bounds.outWidth
+    val h = bounds.outHeight
+    if (w <= 0 || h <= 0) {
+        false
+    } else {
+        var sample = 1
+        while (maxOf(w, h) / (sample * 2) >= maxDim) sample *= 2
+        val bmp = BitmapFactory.decodeFile(src, BitmapFactory.Options().apply { inSampleSize = sample })
+        if (bmp == null) {
+            false
+        } else {
+            val exif = ExifInterface(src)
+            val s = minOf(1.0, maxDim.toDouble() / maxOf(w, h))
+            val m = Matrix().apply {
+                postScale((w * s / bmp.width).toFloat(), (h * s / bmp.height).toFloat())
+                // Upright, like the core sees the frame (OpenCV applies EXIF orientation):
+                // rotate, then mirror, as ExifInterface reports them.
+                if (exif.rotationDegrees != 0) postRotate(exif.rotationDegrees.toFloat())
+                if (exif.isFlipped) postScale(-1f, 1f)
+            }
+            val out = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+            val ok = File(dst).outputStream().use { out.compress(Bitmap.CompressFormat.JPEG, quality, it) }
+            if (out !== bmp) out.recycle()
+            bmp.recycle()
+            ok
+        }
+    }
+} catch (e: Exception) {
+    Platform.log("Export", "downscale $src failed: $e")
+    false
+}
+
+actual fun platformDiagnostics(): Map<String, String> = linkedMapOf(
+    "device.txt" to deviceReport(),
+    "logcat.txt" to ownLogcat(),
+)
+
+private fun deviceReport(): String = buildString {
+    appendLine("manufacturer=${Build.MANUFACTURER} brand=${Build.BRAND} model=${Build.MODEL} device=${Build.DEVICE}")
+    appendLine("product=${Build.PRODUCT} hardware=${Build.HARDWARE} soc=${if (Build.VERSION.SDK_INT >= 31) Build.SOC_MODEL else "?"}")
+    appendLine("android=${Build.VERSION.RELEASE} sdk=${Build.VERSION.SDK_INT} patch=${Build.VERSION.SECURITY_PATCH}")
+    appendLine("fingerprint=${Build.FINGERPRINT}")
+    appendLine("memory=${Platform.totalMemoryBytes()}")
+    appendLine()
+    appendLine("# Motion sensors (the defaults the app uses are marked *)")
+    val sm = appContext.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    val defaults = listOf(
+        Sensor.TYPE_GAME_ROTATION_VECTOR, Sensor.TYPE_ROTATION_VECTOR, Sensor.TYPE_GYROSCOPE,
+        Sensor.TYPE_GYROSCOPE_UNCALIBRATED, Sensor.TYPE_ACCELEROMETER, Sensor.TYPE_MAGNETIC_FIELD,
+    ).mapNotNull { sm.getDefaultSensor(it) }.toSet()
+    for (x in sm.getSensorList(Sensor.TYPE_ALL)) {
+        append(if (x in defaults) "* " else "  ")
+        appendLine(
+            "${x.stringType} \"${x.name}\" vendor=${x.vendor} v${x.version} resolution=${x.resolution} " +
+                "range=${x.maximumRange} power=${x.power}mA delay=${x.minDelay}..${x.maxDelay}us " +
+                "fifo=${x.fifoReservedEventCount}/${x.fifoMaxEventCount} wake=${x.isWakeUpSensor}",
+        )
+    }
+    appendLine()
+    appendLine("# Cameras")
+    try {
+        val cm = appContext.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        for (id in cm.cameraIdList) {
+            val c = cm.getCameraCharacteristics(id)
+            fun <T> v(key: CameraCharacteristics.Key<T>): String = when (val x = c.get(key)) {
+                null -> "-"
+                is FloatArray -> x.joinToString(",")
+                is IntArray -> x.joinToString(",")
+                else -> x.toString()
+            }
+            appendLine("camera $id facing=${v(CameraCharacteristics.LENS_FACING)} " +
+                "focal=${v(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)}mm " +
+                "sensor=${v(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)}mm " +
+                "pixels=${v(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)} " +
+                "active=${v(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)} " +
+                "orientation=${v(CameraCharacteristics.SENSOR_ORIENTATION)} " +
+                "intrinsics=${v(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION)} " +
+                "distortion=${if (Build.VERSION.SDK_INT >= 28) v(CameraCharacteristics.LENS_DISTORTION) else "-"} " +
+                "timestamp=${v(CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE)} " +
+                "hw=${v(CameraCharacteristics.INFO_SUPPORTED_HARDWARE_LEVEL)}")
+        }
+    } catch (e: Exception) {
+        appendLine("unavailable: $e")
+    }
+}
+
+/** This process's own lines from logcat (an app may read its own without READ_LOGS). */
+private fun ownLogcat(): String = try {
+    val p = ProcessBuilder("logcat", "-d", "-b", "main,crash", "-v", "threadtime", "--pid=${android.os.Process.myPid()}")
+        .redirectErrorStream(true).start()
+    val text = p.inputStream.bufferedReader().use { it.readText() }
+    p.waitFor()
+    if (text.length > 4_000_000) text.takeLast(4_000_000) else text
+} catch (e: Exception) {
+    "logcat unavailable: $e\n"
 }
 
 actual suspend fun saveToGallery(path: String, displayName: String): String? = withContext(Dispatchers.IO) {

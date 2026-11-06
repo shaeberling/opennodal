@@ -30,6 +30,8 @@ expect object Platform {
     val isVirtualDevice: Boolean
     /** Where sessions and settings live. */
     fun appDataDir(): Path
+    /** Scratch space the system may clear; shareable (exports go here). */
+    fun cacheDir(): Path
     /** A file path to the bundled simulated-camera scene, or null when it was not packaged. */
     fun simScenePath(): String?
     /** The clock camera frames and motion samples share (Android elapsedRealtimeNanos, iOS host time). */
@@ -92,6 +94,17 @@ expect fun decodeImageFile(path: String, maxDim: Int): ImageBitmap?
 expect fun rgbaToImageBitmap(rgba: ByteArray, width: Int, height: Int): ImageBitmap
 
 expect fun shareImage(path: String)
+/** Opens the share sheet for any file. */
+expect fun shareFile(path: String, mimeType: String, title: String)
+
+/** Re-encodes a JPEG upright (EXIF orientation applied), at most [maxDim] on its long side; false if it could not. */
+expect fun downscaleJpeg(src: String, dst: String, maxDim: Int, quality: Int): Boolean
+
+/**
+ * Extra files for a session export, name -> contents: what the platform knows
+ * about the device and its motion sensors, and this process's own log.
+ */
+expect fun platformDiagnostics(): Map<String, String>
 /** Adds the file to the gallery / photo library; returns null on success or an error message. */
 expect suspend fun saveToGallery(path: String, displayName: String): String?
 

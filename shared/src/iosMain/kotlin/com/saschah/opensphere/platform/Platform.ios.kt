@@ -37,7 +37,9 @@ import platform.CoreGraphics.CGContextScaleCTM
 import platform.CoreGraphics.CGContextTranslateCTM
 import platform.CoreGraphics.CGImageAlphaInfo
 import platform.CoreGraphics.CGRectMake
+import platform.Foundation.NSCachesDirectory
 import platform.Foundation.NSDocumentDirectory
+import platform.Foundation.writeToFile
 import platform.Foundation.NSBundle
 import platform.Foundation.NSFileManager
 import platform.Foundation.NSLog
@@ -58,6 +60,11 @@ import platform.UIKit.UIDevice
 import platform.UIKit.UIGraphicsPopContext
 import platform.UIKit.UIGraphicsPushContext
 import platform.UIKit.UIImage
+import platform.UIKit.UIImageJPEGRepresentation
+import platform.UIKit.UIGraphicsImageRenderer
+import platform.UIKit.UIGraphicsImageRendererFormat
+import platform.CoreGraphics.CGSizeMake
+import platform.CoreMotion.CMMotionManager
 import platform.UIKit.UIWindow
 import platform.UIKit.UIWindowScene
 import platform.darwin.dispatch_async
@@ -82,6 +89,13 @@ actual object Platform {
         val docs = dirs.first().toString()
         NSFileManager.defaultManager.createDirectoryAtPath(docs, true, null, null)
         return docs.toPath()
+    }
+
+    actual fun cacheDir(): Path {
+        val dirs = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, true)
+        val caches = dirs.first().toString()
+        NSFileManager.defaultManager.createDirectoryAtPath(caches, true, null, null)
+        return caches.toPath()
     }
 
     actual fun simScenePath(): String? = NSBundle.mainBundle.pathForResource("sim_scene_4k", "jpg")
@@ -146,10 +160,46 @@ private fun topViewController() = UIApplication.sharedApplication.connectedScene
     .flatMap { scene -> scene.windows.mapNotNull { it as? UIWindow } }
     .firstOrNull { it.isKeyWindow() }?.rootViewController
 
-actual fun shareImage(path: String) {
+actual fun shareImage(path: String) = shareFile(path, "image/jpeg", "Share photo sphere")
+
+actual fun shareFile(path: String, mimeType: String, title: String) {
     val url = NSURL.fileURLWithPath(path)
     val vc = UIActivityViewController(activityItems = listOf(url), applicationActivities = null)
     topViewController()?.presentViewController(vc, animated = true, completion = null)
+}
+
+@OptIn(ExperimentalForeignApi::class)
+actual fun downscaleJpeg(src: String, dst: String, maxDim: Int, quality: Int): Boolean {
+    // UIImage's size and drawing both apply the EXIF orientation: the output is upright.
+    val image = UIImage.imageWithContentsOfFile(src) ?: return false
+    val (iw, ih) = image.size.useContents { width to height }
+    if (iw <= 0 || ih <= 0) return false
+    val s = minOf(1.0, maxDim / maxOf(iw, ih))
+    val w = maxOf(1.0, kotlin.math.round(iw * s))
+    val h = maxOf(1.0, kotlin.math.round(ih * s))
+    val format = UIGraphicsImageRendererFormat.preferredFormat().apply {
+        scale = 1.0
+        opaque = true
+    }
+    val small = UIGraphicsImageRenderer(CGSizeMake(w, h), format).imageWithActions { _ ->
+        image.drawInRect(CGRectMake(0.0, 0.0, w, h))
+    }
+    val data = UIImageJPEGRepresentation(small, quality / 100.0) ?: return false
+    return data.writeToFile(dst, atomically = true)
+}
+
+actual fun platformDiagnostics(): Map<String, String> {
+    val d = UIDevice.currentDevice
+    val m = CMMotionManager()
+    val frames = CMMotionManager.availableAttitudeReferenceFrames()
+    return mapOf(
+        "device.txt" to buildString {
+            appendLine("model=${Platform.model} kind=${d.model} system=${d.systemName} ${d.systemVersion}")
+            appendLine("memory=${Platform.totalMemoryBytes()} simulator=${Platform.isVirtualDevice}")
+            appendLine("deviceMotion=${m.deviceMotionAvailable} gyro=${m.gyroAvailable} accelerometer=${m.accelerometerAvailable} magnetometer=${m.magnetometerAvailable}")
+            appendLine("attitudeReferenceFrames=0x${frames.toString(16)}")
+        },
+    )
 }
 
 actual suspend fun saveToGallery(path: String, displayName: String): String? {

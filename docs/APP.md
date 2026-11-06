@@ -15,7 +15,7 @@ files, the gallery, keeping a long job alive).
 | `shared/.../capture/CaptureSession.kt` | one capture: guidance loop, shutter, writing frames + session.json, retakes, manual shutter |
 | `shared/.../capture/SimulatedRig.kt` | camera + IMU inside a panorama (os_sim_*), drag to look, the autopilot |
 | `shared/.../core/StitchCore.kt` | the C core as Kotlin sees it; `platformStitchCore()` |
-| `shared/.../session/` | session.json / report.json models (kotlinx.serialization), the on-disk store |
+| `shared/.../session/` | session.json / report.json models (kotlinx.serialization), the on-disk store, `log.txt` (`SessionLog`), *Export* (`SessionExport`, a stored-only `ZipWriter`) |
 | `shared/.../stitch/StitchJobs.kt` | preview stitch, then full resolution, then the viewer's cube faces |
 | `shared/.../ui/` | Home, Capture, Stitch, Viewer, Settings; `Perspective.kt` draws images through homographies |
 | `shared/src/androidMain` | JNI binding (`AndroidNativeCore`), CameraX, sensors, MediaStore, foreground service |

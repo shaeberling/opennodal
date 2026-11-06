@@ -107,7 +107,10 @@ std::string nowIso() {
 json alignmentKey(const Session& S, const os_stitch_options& o) {
   json frames = json::array();
   for (const auto& f : S.frames) frames.push_back({f.file, f.q.w(), f.q.x(), f.q.y(), f.q.z()});
-  return {{"version", 1}, {"width", S.width}, {"height", S.height}, {"focal_px", S.focal_px},
+  // Bump "version" whenever registration or calibration changes: an alignment
+  // from an older core is otherwise reused as is (v1: before drift modelling and
+  // the focal-length guard).
+  return {{"version", 2}, {"width", S.width}, {"height", S.height}, {"focal_px", S.focal_px},
           {"cx", S.cx}, {"cy", S.cy}, {"imu", o.use_imu_prior != 0}, {"photometric", o.photometric != 0},
           {"recenter_yaw", o.recenter_yaw != 0}, {"frames", frames}};
 }
@@ -147,6 +150,8 @@ void saveAlignment(const std::string& dir, const json& key, const std::vector<Re
   std::rename(tmp.c_str(), (dir + "/alignment.json").c_str());
 }
 
+static double keyFocal(const json& key) { return key.at("focal_px").get<double>(); }
+
 bool loadAlignment(const std::string& dir, const json& key, std::vector<RegFrame>& frames, Intrinsics& K,
                    std::vector<std::array<double, 3>>& corr, double vig[3], std::vector<bool>& include,
                    Mat3& worldFromImu, json& rep) {
@@ -158,6 +163,8 @@ bool loadAlignment(const std::string& dir, const json& key, std::vector<RegFrame
     const json& fr = j.at("frames");
     if (fr.size() != frames.size()) return false;
     const json& k = j.at("K");
+    const double f = k[0];
+    if (!(std::isfinite(f) && f > 0.5 * keyFocal(key) && f < 2.0 * keyFocal(key))) return false;
     K.f = k[0];
     K.cx = k[1];
     K.cy = k[2];
@@ -509,7 +516,44 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       // Debug knobs for experiments.
       if (getenv("OS_NO_FRAME_FOCAL")) bo.refineFrameFocal = false;
       bo.refinePrincipalPoint = pairs.size() >= 8 && !getenv("OS_NO_PP");
-      BundleResult br = bundleAdjust(frames, pairs, K, bo);
+
+      // The intrinsics are observable only through rotation: frames that all
+      // look the same way (a manual shutter pressed without turning, an emulator
+      // camera that cannot move) leave the focal length free, and the bundle once
+      // ran it off to 1e9 px and failed in cv::resize. Calibrate only when the
+      // matched pairs span enough rotation, and keep the camera's intrinsics if
+      // the solution leaves a plausible range anyway.
+      const double fCamera = K.f;
+      const double fovMin = 2 * std::atan(std::min(S.width, S.height) / (2.0 * fCamera));
+      std::string intrinsicsKept;
+      auto runBundle = [&]() {
+        double spread = 0;
+        for (auto& pm : pairs) spread = std::max(spread, angleBetween(frames[pm.i].R, frames[pm.j].R));
+        BundleOptions b = bo;
+        intrinsicsKept.clear();  // the last bundle decides
+        auto fixIntrinsics = [&]() {
+          b.refineFocal = b.refineDistortion = b.refinePrincipalPoint = b.refineFrameFocal = false;
+        };
+        const bool observable = spread >= std::max(deg2rad(5.0), 0.15 * fovMin);
+        if (!observable) {
+          fixIntrinsics();
+          intrinsicsKept = "too little rotation between matched frames to calibrate";
+        }
+        const Intrinsics K0 = K;
+        std::vector<Mat3> R0(N);
+        std::vector<double> s0(N);
+        for (int i = 0; i < N; ++i) R0[i] = frames[i].R, s0[i] = frames[i].focalScale;
+        BundleResult r = bundleAdjust(frames, pairs, K, b);
+        if (b.refineFocal && !(std::isfinite(K.f) && K.f > 0.5 * fCamera && K.f < 2.0 * fCamera)) {
+          K = K0;
+          for (int i = 0; i < N; ++i) frames[i].R = R0[i], frames[i].focalScale = s0[i];
+          fixIntrinsics();
+          r = bundleAdjust(frames, pairs, K, b);
+          intrinsicsKept = "the calibrated focal length left the plausible range";
+        }
+        return r;
+      };
+      BundleResult br = runBundle();
 
       // The IMU's yaw drift, measured against the frames the images have tied
       // together, and taken out of every frame's IMU orientation: interpolated in
@@ -582,7 +626,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
             }, 9876 + round * 100);
             for (auto& pm : pairs) frames[pm.i].matched = frames[pm.j].matched = true;
           }
-          br = bundleAdjust(frames, pairs, K, bo);
+          br = runBundle();
           if (pairs.size() == had) break;
           correctDrift();
         }
@@ -612,7 +656,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
                   v.end());
           removed += before - v.size();
         }
-        if (removed > 0) br = bundleAdjust(frames, pairs, K, bo);
+        if (removed > 0) br = runBundle();
       }
       progress(0.48, "align");
       lap("align");
@@ -713,6 +757,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       rep["candidate_pairs"] = candidates.size();
       rep["intrinsics"] = {{"focal_px", K.f}, {"focal_px_initial", S.focal_px}, {"k1", K.k1}, {"k2", K.k2},
                            {"cx", K.cx}, {"cy", K.cy}};
+      if (!intrinsicsKept.empty()) rep["intrinsics"]["kept_camera"] = intrinsicsKept;
       rep["bundle"] = {{"iterations", br.iterations}, {"initial_cost", br.initialCost}, {"final_cost", br.finalCost},
                        {"extrinsic_deg", rad2deg(Eigen::AngleAxisd(br.extrinsic).angle())}};
 

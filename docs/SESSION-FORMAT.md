@@ -12,8 +12,19 @@ be re-stitched at any time and resumed by appending frames.
   pano.jpg            the stitched result (written by the app after os_stitch)
   preview.jpg         the fast preview stitch
   report.json         the last stitch report
+  report-preview.json the preview stitch's report (the full stitch overwrites report.json)
+  report-failed.json  the report of the last stitch that failed
   alignment.json      written by os_stitch: rotations, intrinsics, gains for these frames
+  log.txt             the app's log of this session: camera spec, every frame, drift, stitch stages
+  sensors.csv         raw motion sensors during capture (Android): sensor,t_ns,v0..v5,accuracy;
+                      a continued capture writes sensors-<first new frame>.csv
 ```
+
+The app's *Export* (Home) zips the session directory, minus the `.feat` caches and the viewer's
+cube faces, plus `export.json` and the platform's `device.txt` (sensors, cameras) and, on Android,
+`logcat.txt` (the process's own log). *Small* re-encodes the frames upright at 1600 px on the long
+side and leaves out `pano.jpg`; the core rescales the intrinsics to match, so an unzipped export
+stitches with the desktop CLI either way.
 
 `alignment.json` lets a second stitch of the same frames (the full-resolution pass after the
 preview, or a re-stitch at another size) skip registration and calibration entirely. It is keyed on

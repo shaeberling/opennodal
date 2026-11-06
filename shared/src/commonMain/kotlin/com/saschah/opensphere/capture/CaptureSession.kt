@@ -19,6 +19,7 @@ import com.saschah.opensphere.session.SessionCamera
 import com.saschah.opensphere.session.SessionDevice
 import com.saschah.opensphere.session.SessionFrame
 import com.saschah.opensphere.session.SessionInfo
+import com.saschah.opensphere.session.SessionLog
 import com.saschah.opensphere.session.SessionPlan
 import com.saschah.opensphere.session.SessionStore
 import com.saschah.opensphere.settings.Settings
@@ -110,6 +111,19 @@ class CaptureSession(
 
     val totalTargets: Int get() = activeTargets.size
 
+    /** To log.txt in the session (and the platform log). */
+    private fun log(tag: String, message: String) {
+        val dir = info?.dir
+        if (dir != null) SessionLog(dir).log(tag, message) else Platform.log(tag, message)
+    }
+
+    private fun Double.deg(digits: Int = 2): String {
+        val d = this * 180 / kotlin.math.PI
+        var p = 1.0
+        repeat(digits) { p *= 10 }
+        return (kotlin.math.round(d * p) / p).toString()
+    }
+
     /** Call once the camera reports its spec. */
     fun begin(spec: CameraSpec) {
         if (started) return
@@ -133,8 +147,23 @@ class CaptureSession(
             state.value = state.value.copy(frames = placed + state.value.frames)
         }
         orientationSource.start(::onSample)
-        // Raw sensor streams, for diagnosing drift on real devices.
-        info?.let { orientationSource.logTo((it.dir / "sensors.csv").toString()) }
+        // Raw sensor streams, for diagnosing drift on real devices. A continued
+        // session keeps the earlier run's log beside the new one.
+        info?.let { i ->
+            val name = if (existingFrames.isEmpty()) "sensors.csv" else "sensors-${existingFrames.size + 1}.csv"
+            orientationSource.logTo((i.dir / name).toString())
+        }
+        log(
+            "Capture", "begin: app $VERSION_NAME core ${core.version} on ${Platform.make} ${Platform.model}" +
+                (if (camera.isSimulated) " (simulated camera)" else "") +
+                "; frame ${k.width}x${k.height} f=${k.focalPx} c=(${k.cx}, ${k.cy}) from ${spec.intrinsicsSource}" +
+                ", focal ${spec.focalMm} mm (35 mm: ${spec.focal35mm}), timestamps ${spec.timestampSource}" +
+                "; plan hfov=$hfov vfov=$vfov overlap=${settings.overlap} zenith=${settings.zenithShots} " +
+                "nadir=${settings.nadirShots}: ${targets.size} targets, ${activeTargets.size} active" +
+                "; ${existingFrames.size} frames already; exposure " +
+                (if (settings.adaptiveExposure) "adaptive" else "locked") +
+                "; motion sensors ${if (orientationSource.available) "available" else "MISSING"}",
+        )
     }
 
     private fun newSession(spec: CameraSpec, hfov: Double, vfov: Double): Session {
@@ -205,10 +234,23 @@ class CaptureSession(
             val path = (current.dir / rel).toString()
             val shot = camera.capture(path)
             if (!shot.ok) {
+                log("Capture", "frame $n (target $target) failed: ${shot.error}")
                 state.value = state.value.copy(message = "Capture failed: ${shot.error}")
                 return
             }
-            val q = buffer.at(shot.tNs, maxExtrapolationNs = 200_000_000L) ?: buffer.latest()?.q ?: return
+            val interpolated = buffer.at(shot.tNs, maxExtrapolationNs = 200_000_000L)
+            val q = interpolated ?: buffer.latest()?.q ?: return
+            val qc = drift.correct(shot.tNs, q)
+            val aim = targets.getOrNull(target)?.let { t ->
+                com.saschah.opensphere.math.angleBetween(com.saschah.opensphere.math.opticalAxis(qc), t.dir)
+            }
+            log(
+                "Capture", "frame $n -> target $target at t=${shot.tNs} exposure=${shot.exposureS} iso=${shot.iso} " +
+                    "q=${q.toArray().joinToString(",") { it.toFloat().toString() }}" +
+                    (if (interpolated == null) " (orientation NOT interpolated: latest sample)" else "") +
+                    " yaw correction ${drift.yawError(shot.tNs).deg()} deg, off target ${aim?.deg()} deg" +
+                    ", latency ${(Platform.nowNs() - shot.tNs) / 1_000_000} ms",
+            )
             val frame = SessionFrame(
                 file = rel, target = target, tNs = shot.tNs, q = q.toArray().toList(),
                 exposureS = shot.exposureS, iso = shot.iso,
@@ -226,7 +268,7 @@ class CaptureSession(
             val spec = camera.spec.value
             // On the overlay the frame sits where the drift-corrected IMU puts it,
             // until the images say better (register()).
-            val shown = frame.copy(q = drift.correct(shot.tNs, q).toArray().toList())
+            val shown = frame.copy(q = qc.toArray().toList())
             val placed = if (spec != null) placedFrame(n - 1, shown, spec) else null
             state.value = state.value.copy(
                 filled = state.value.filled + target,
@@ -241,7 +283,7 @@ class CaptureSession(
                 }
             }
         } catch (e: Exception) {
-            Platform.log("Capture", "capture failed: $e")
+            log("Capture", "capture failed: $e")
             state.value = state.value.copy(message = "Capture failed: ${e.message}")
         } finally {
             shutter.busy = false
@@ -258,6 +300,7 @@ class CaptureSession(
         if (vision.isEmpty()) {
             vision[index] = raw
             drift.observe(tNs, raw, raw)
+            log("Drift", "frame ${index + 1}: the reference for this run")
             return
         }
         val dir = info?.dir ?: return
@@ -282,10 +325,10 @@ class CaptureSession(
             ) ?: continue
             vision[index] = r.q
             drift.observe(tNs, raw, r.q)
-            Platform.log(
-                "Drift", "frame $index vs $j: ${r.inliers} inliers, yaw drift " +
-                    "${(drift.yawError(tNs) * 180 / kotlin.math.PI).toFloat()} deg, rate " +
-                    "${drift.rateRadPerS?.let { (it * 180 / kotlin.math.PI).toFloat() }} deg/s",
+            log(
+                "Drift", "frame ${index + 1} vs ${j + 1}: ${r.inliers} inliers (window $windowDeg deg), " +
+                    "predicted off by ${com.saschah.opensphere.math.angleBetween(axis, com.saschah.opensphere.math.opticalAxis(r.q)).deg()} deg; " +
+                    "yaw drift ${drift.yawError(tNs).deg()} deg, rate ${drift.rateRadPerS?.deg(3)} deg/s",
             )
             // Re-place it on the overlay where the images put it.
             val spec = camera.spec.value ?: return
@@ -296,7 +339,7 @@ class CaptureSession(
             )
             return
         }
-        Platform.log("Drift", "frame $index: no registration")
+        log("Drift", "frame ${index + 1}: no registration against ${near.map { it.first.key + 1 }} (${vision.size} placed)")
     }
 
     private fun placedFrame(index: Int, f: SessionFrame, spec: CameraSpec): PlacedFrame {
@@ -313,6 +356,13 @@ class CaptureSession(
     }
 
     fun close() {
+        if (started) {
+            log(
+                "Capture", "end: ${info?.session?.frames?.size} frames, ${state.value.filled.size}/${activeTargets.size} " +
+                    "targets, ${vision.size} placed by the images, drift ${drift.rateRadPerS?.deg(3)} deg/s " +
+                    "after ${drift.observations} observations",
+            )
+        }
         orientationSource.stop()
         scope.cancel()
     }
