@@ -10,20 +10,29 @@
 namespace os {
 
 struct BundleOptions {
-  bool useImuPrior = true;
+  // Absolute IMU prior on every frame's full rotation. Off by default: a phone's
+  // yaw can drift by degrees per second when its gyro bias is uncalibrated.
+  bool useImuPrior = false;
   double imuSigmaRad = 0.035;   // ~2 deg
-  double cauchyPx = 2.0;        // full-resolution pixels
-  bool refineFocal = true;
-  bool refineDistortion = true;
-  bool refinePrincipalPoint = false;
-  bool refineExtrinsic = true;  // shared camera-to-IMU rotation
-  bool refineFrameFocal = true;  // per-frame focal scale (focus breathing)
-  double frameFocalSigma = 0.01; // prior: 1 %
+  // Tilt prior: where the IMU says gravity points in each frame (RegFrame::downCam).
+  // The accelerometer keeps this honest even while the yaw drifts.
+  bool tiltPrior = false;
+  double tiltSigmaRad = 0.026;  // ~1.5 deg
   // Relative IMU priors between consecutive shots (capture order): a gyro is
   // accurate over the few seconds between two shots even when it has drifted
   // overall, so a frame with no matches stays where its neighbours put it.
   std::vector<std::pair<int, int>> sequence;  // (earlier, later) frame pairs
+  std::vector<double> sequenceSigmaRad;       // per pair; empty = imuRelSigmaRad
   double imuRelSigmaRad = 0.009;              // ~0.5 deg
+  // Without an absolute prior, this frame holds still (fixes the global rotation).
+  int gaugeFrame = 0;
+  double cauchyPx = 2.0;        // full-resolution pixels
+  bool refineFocal = true;
+  bool refineDistortion = true;
+  bool refinePrincipalPoint = false;
+  bool refineExtrinsic = false; // shared camera-to-IMU rotation (absolute prior only)
+  bool refineFrameFocal = true;  // per-frame focal scale (focus breathing)
+  double frameFocalSigma = 0.01; // prior: 1 %
   int maxIterations = 50;
 };
 

@@ -149,27 +149,40 @@ struct Problem {
           g->segment<3>(L.iC) += Jc.transpose() * e;
         }
       }
-      const double rs = 1.0 / opt.imuRelSigmaRad;
-      for (auto [a, b] : opt.sequence) {
-        const Mat3 M = C.transpose() * frames[a].R_imu.transpose() * frames[b].R_imu * C;
-        const Mat3 Rab = frames[a].R.transpose() * frames[b].R;
-        Vec3 e = logSO3(M.transpose() * Rab) * rs;
+    }
+    if (opt.tiltPrior) {
+      const double ts = 1.0 / opt.tiltSigmaRad;
+      const Vec3 down(0, 0, -1);
+      for (int i = 0; i < L.nFrames; ++i) {
+        Vec3 w = frames[i].R * frames[i].downCam;
+        Vec3 e = (w - down) * ts;
         cost += e.squaredNorm();
         if (!H) continue;
-        Mat3 Jb = M.transpose() * frames[a].R.transpose() * rs;
-        Mat3 Ja = -Jb;
-        H->block<3, 3>(3 * a, 3 * a) += Ja.transpose() * Ja;
-        H->block<3, 3>(3 * b, 3 * b) += Jb.transpose() * Jb;
-        H->block<3, 3>(3 * a, 3 * b) += Ja.transpose() * Jb;
-        H->block<3, 3>(3 * b, 3 * a) += Jb.transpose() * Ja;
-        g->segment<3>(3 * a) += Ja.transpose() * e;
-        g->segment<3>(3 * b) += Jb.transpose() * e;
+        Mat3 Ji = -skew(w) * ts;
+        H->block<3, 3>(3 * i, 3 * i) += Ji.transpose() * Ji;
+        g->segment<3>(3 * i) += Ji.transpose() * e;
       }
-    } else if (L.nFrames > 0) {
-      // Gauge: hold frame 0 still.
-      if (H) {
-        for (int k = 0; k < 3; ++k) (*H)(k, k) += 1e12;
-      }
+    }
+    for (size_t k = 0; k < opt.sequence.size(); ++k) {
+      auto [a, b] = opt.sequence[k];
+      const double rs = 1.0 / (k < opt.sequenceSigmaRad.size() ? opt.sequenceSigmaRad[k] : opt.imuRelSigmaRad);
+      const Mat3 M = C.transpose() * frames[a].R_imu.transpose() * frames[b].R_imu * C;
+      const Mat3 Rab = frames[a].R.transpose() * frames[b].R;
+      Vec3 e = logSO3(M.transpose() * Rab) * rs;
+      cost += e.squaredNorm();
+      if (!H) continue;
+      Mat3 Jb = M.transpose() * frames[a].R.transpose() * rs;
+      Mat3 Ja = -Jb;
+      H->block<3, 3>(3 * a, 3 * a) += Ja.transpose() * Ja;
+      H->block<3, 3>(3 * b, 3 * b) += Jb.transpose() * Jb;
+      H->block<3, 3>(3 * a, 3 * b) += Ja.transpose() * Jb;
+      H->block<3, 3>(3 * b, 3 * a) += Jb.transpose() * Ja;
+      g->segment<3>(3 * a) += Ja.transpose() * e;
+      g->segment<3>(3 * b) += Jb.transpose() * e;
+    }
+    if (!opt.useImuPrior && opt.gaugeFrame >= 0 && opt.gaugeFrame < L.nFrames && H) {
+      // Gauge: hold one frame still.
+      for (int k = 0; k < 3; ++k) (*H)(3 * opt.gaugeFrame + k, 3 * opt.gaugeFrame + k) += 1e12;
     }
     if (L.iS >= 0) {
       const double sw = 1.0 / opt.frameFocalSigma;

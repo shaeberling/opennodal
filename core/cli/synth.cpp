@@ -23,6 +23,8 @@ struct SynthOptions {
   // plus slow drift that accumulates over the capture.
   double imuNoiseDeg = 0.5;     // iid per frame
   double imuDriftDeg = 0.3;     // random-walk step per frame
+  double yawDriftDegPerS = 0.0; // a gyro with an uncalibrated bias: steady yaw drift
+  double secondsPerShot = 3.0;
   double jitterDeg = 1.0;       // actual pose vs target (pointing error)
   double rollDeg = 2.0;
   double vignette = -0.3;
@@ -92,7 +94,9 @@ int synthesize(const std::string& scenePath, const std::string& outDir, const Sy
     Mat3 Rtrue = cameraForYawPitch(deg2rad(t.yaw_deg) + jit(rng) / std::max(0.2, std::cos(deg2rad(t.pitch_deg))),
                                    deg2rad(t.pitch_deg) + jit(rng), roll(rng));
     drift = randomRotation(rng, deg2rad(o.imuDriftDeg)) * drift;
-    Mat3 Rimu = drift * randomRotation(rng, deg2rad(o.imuNoiseDeg)) * Rtrue;
+    const double tSec = k * o.secondsPerShot;
+    Mat3 yawDrift = Eigen::AngleAxisd(deg2rad(o.yawDriftDegPerS * tSec), Vec3::UnitZ()).toRotationMatrix();
+    Mat3 Rimu = yawDrift * drift * randomRotation(rng, deg2rad(o.imuNoiseDeg)) * Rtrue;
     SimRenderParams p;
     p.size = cv::Size(o.width, o.height);
     p.K.f = f * (1 + o.breathing * unit(rng));
@@ -117,7 +121,7 @@ int synthesize(const std::string& scenePath, const std::string& outDir, const Sy
     FrameInfo fi;
     fi.file = name;
     fi.target = order[k];
-    fi.t_ns = (int64_t)k * 3000000000LL;
+    fi.t_ns = (int64_t)(k * o.secondsPerShot * 1e9);
     fi.q = worldFromDevice(Rimu);
     fi.q_gt = worldFromDevice(Rtrue);
     fi.has_gt = true;
@@ -137,7 +141,8 @@ int cmdSynth(int argc, char** argv) {
   if (argc < 2) {
     fprintf(stderr,
             "usage: opensphere synth <equirect> <session_dir> [--size WxH] [--hfov deg] [--overlap f]\n"
-            "  [--imu-noise deg] [--imu-drift deg] [--jitter deg] [--roll deg] [--vignette a]\n"
+            "  [--imu-noise deg] [--imu-drift deg] [--yaw-drift-rate deg/s] [--seconds-per-shot s]\n"
+            "  [--jitter deg] [--roll deg] [--vignette a]\n"
             "  [--exposure-ev sigma] [--breathing frac] [--translation m --distance m] [--noise s]\n"
             "  [--k1 v] [--no-nadir] [--no-zenith] [--frames n] [--seed n]\n");
     return 2;
@@ -151,6 +156,8 @@ int cmdSynth(int argc, char** argv) {
     else if (a == "--overlap") o.overlap = atof(next());
     else if (a == "--imu-noise") o.imuNoiseDeg = atof(next());
     else if (a == "--imu-drift") o.imuDriftDeg = atof(next());
+    else if (a == "--yaw-drift-rate") o.yawDriftDegPerS = atof(next());
+    else if (a == "--seconds-per-shot") o.secondsPerShot = atof(next());
     else if (a == "--jitter") o.jitterDeg = atof(next());
     else if (a == "--roll") o.rollDeg = atof(next());
     else if (a == "--vignette") o.vignette = atof(next());

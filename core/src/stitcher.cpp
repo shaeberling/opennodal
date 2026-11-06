@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <set>
 #include <opencv2/core/utility.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
@@ -312,107 +313,140 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
         }
       };
       updateRays(K);
+      for (auto& F : frames) F.downCam = F.R_imu.transpose() * Vec3(0, 0, -1);
+
+      // Capture order, and the time between two shots.
+      std::vector<int> order(N), rank(N);
+      std::iota(order.begin(), order.end(), 0);
+      bool haveTime = true;
+      for (auto& f : S.frames) haveTime &= f.t_ns != 0;
+      if (haveTime)
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) { return S.frames[a].t_ns < S.frames[b].t_ns; });
+      for (int k = 0; k < N; ++k) rank[order[k]] = k;
+      auto dtSec = [&](int a, int b) {
+        return haveTime ? std::abs((double)(S.frames[a].t_ns - S.frames[b].t_ns)) * 1e-9 : 3.0 * std::abs(rank[a] - rank[b]);
+      };
+      // A phone's yaw can drift by degrees per second (an uncalibrated gyro bias),
+      // so the IMU is trusted for gravity and for short spans of time, never for
+      // absolute yaw. Until the drift is measured, assume it can be this fast.
+      const double kDriftAllowance = deg2rad(6.0);  // per second
+
+      const double fReg = K.f * regScale;
+      const double thr = 2.5 / fReg;  // ~2.5 px at registration scale
+      std::vector<PairMatch> pairs;
+      std::set<std::pair<int, int>> tried;
+      // Matches a list of pairs; predict(i, j) gives the expected camera-j-from-camera-i
+      // rotation, the guided search window and how far a solution may stray from it.
+      struct Prediction {
+        Mat3 R_ji;
+        double window, gate;
+      };
+      auto matchPairs = [&](const std::vector<std::pair<int, int>>& list,
+                            const std::function<Prediction(int, int)>& predict, uint64_t seedBase) {
+        std::mutex pairsMutex;
+        cv::parallel_for_(cv::Range(0, (int)list.size()), [&](const cv::Range& r) {
+          for (int c = r.start; c < r.end; ++c) {
+            auto [i, j] = list[c];
+            const RegFrame& A = frames[i];
+            const RegFrame& B = frames[j];
+            PairMatch pm;
+            pm.i = i;
+            pm.j = j;
+            RotationRansacResult rr;
+            std::vector<std::pair<int, int>> m;
+            Prediction pr = useImu ? predict(i, j) : Prediction{Mat3::Identity(), 0, 1e9};
+            auto solve = [&](const std::vector<std::pair<int, int>>& mm, double t) {
+              std::vector<Vec3> a(mm.size()), b(mm.size());
+              for (size_t k = 0; k < mm.size(); ++k) {
+                a[k] = A.rays[mm[k].first];
+                b[k] = B.rays[mm[k].second];
+              }
+              return ransacRotation(a, b, t, 0.999, 1000, seedBase + c);
+            };
+            auto strong = [](const RotationRansacResult& x, size_t n) {
+              return x.inliers.size() >= 20 && x.inliers.size() > 8 + 0.3 * n;
+            };
+            bool good = false;
+            if (useImu && pr.window > 0) {
+              m = matchGuided(A, B, pr.R_ji, K, pr.window, 0.85);
+              if (m.size() >= 8) {
+                rr = solve(m, thr);
+                good = strong(rr, m.size());
+                if (!good && m.size() >= 20) {
+                  // Parallax (the lens moved between shots) spreads the inliers: retry
+                  // looser, and let bundle adjustment's robust loss find the compromise.
+                  auto loose = solve(m, thr * 3);
+                  if (strong(loose, m.size()) && angleBetween(loose.R, pr.R_ji) < pr.window + deg2rad(2)) {
+                    rr = loose;
+                    good = true;
+                  }
+                }
+              }
+            }
+            if (!good) {
+              auto mg = matchGlobal(A, B, 0.8);
+              if (mg.size() >= 8) {
+                auto rg = solve(mg, thr);
+                bool g2 = strong(rg, mg.size());
+                // An unguided solution far from the prediction is a repetitive-texture trap;
+                // where the prediction is weak, demand more evidence instead.
+                double dev = useImu ? angleBetween(rg.R, pr.R_ji) : 0;
+                if (g2 && dev > pr.gate) g2 = false;
+                if (g2 && dev > deg2rad(25) && rg.inliers.size() < 40) g2 = false;
+                if (g2) {
+                  m = mg;
+                  rr = rg;
+                  good = true;
+                  pm.guided = false;
+                }
+              }
+            }
+            if (good) {
+              pm.R_ji = rr.R;
+              pm.candidates = (int)m.size();
+              for (int k : rr.inliers) pm.inliers.push_back(m[k]);
+              std::lock_guard<std::mutex> lk(pairsMutex);
+              pairs.push_back(std::move(pm));
+            }
+          }
+        });
+        for (auto& p : list) tried.insert(p);
+        std::sort(pairs.begin(), pairs.end(), [](auto& a, auto& b) { return a.i != b.i ? a.i < b.i : a.j < b.j; });
+      };
+      auto overlapOf = [&](const Mat3& Ri, const Mat3& Rj) {
+        Mat3 Rji = Rj.transpose() * Ri;
+        return std::max(predictedOverlap(K, fullSize, Rji), predictedOverlap(K, fullSize, Rji.transpose()));
+      };
+
+      // Round 1: pairs the IMU says overlap, plus neighbours in capture order
+      // (which drift cannot hide: consecutive shots are seconds apart).
       std::vector<std::pair<int, int>> candidates;
       for (int i = 0; i < N; ++i)
         for (int j = i + 1; j < N; ++j) {
-          if (!useImu) {
+          if (!useImu || std::abs(rank[i] - rank[j]) <= 2 || overlapOf(frames[i].R_imu, frames[j].R_imu) > 0.10)
             candidates.push_back({i, j});
-            continue;
-          }
-          Mat3 Rji = frames[j].R_imu.transpose() * frames[i].R_imu;
-          double ov = std::max(predictedOverlap(K, fullSize, Rji), predictedOverlap(K, fullSize, Rji.transpose()));
-          if (ov > 0.10) candidates.push_back({i, j});
         }
-      const double fReg = K.f * regScale;
-      const double thr = 2.5 / fReg;  // ~2.5 px at registration scale
-      const double window = deg2rad(8.0);
-      std::vector<PairMatch> pairs;
-      std::mutex pairsMutex;
-      std::atomic<int> pdone{0};
-      cv::parallel_for_(cv::Range(0, (int)candidates.size()), [&](const cv::Range& r) {
-        for (int c = r.start; c < r.end; ++c) {
-          auto [i, j] = candidates[c];
-          const RegFrame& A = frames[i];
-          const RegFrame& B = frames[j];
-          PairMatch pm;
-          pm.i = i;
-          pm.j = j;
-          RotationRansacResult rr;
-          std::vector<std::pair<int, int>> m;
-          Mat3 Rimu = B.R_imu.transpose() * A.R_imu;
-          auto solve = [&](const std::vector<std::pair<int, int>>& mm) {
-            std::vector<Vec3> a(mm.size()), b(mm.size());
-            for (size_t k = 0; k < mm.size(); ++k) {
-              a[k] = A.rays[mm[k].first];
-              b[k] = B.rays[mm[k].second];
-            }
-            return ransacRotation(a, b, thr, 0.999, 1000, 1234 + c);
-          };
-          if (useImu) {
-            m = matchGuided(A, B, Rimu, K, window, 0.85);
-            if (m.size() >= 8) rr = solve(m);
-          }
-          bool good = rr.inliers.size() >= 20 && rr.inliers.size() > 8 + 0.3 * m.size();
-          if (!good && useImu && m.size() >= 20) {
-            // Parallax (the lens moved between shots) spreads the inliers: retry looser,
-            // and let bundle adjustment's robust loss find the best compromise.
-            std::vector<Vec3> a(m.size()), b(m.size());
-            for (size_t k = 0; k < m.size(); ++k) {
-              a[k] = A.rays[m[k].first];
-              b[k] = B.rays[m[k].second];
-            }
-            auto loose = ransacRotation(a, b, thr * 3, 0.999, 1000, 4321 + c);
-            if (loose.inliers.size() >= 20 && loose.inliers.size() > 8 + 0.3 * m.size() &&
-                angleBetween(loose.R, Rimu) < deg2rad(10)) {
-              rr = loose;
-              good = true;
-            }
-          }
-          if (!good) {
-            auto mg = matchGlobal(A, B, 0.8);
-            if (mg.size() >= 8) {
-              auto rg = solve(mg);
-              bool g2 = rg.inliers.size() >= 20 && rg.inliers.size() > 8 + 0.3 * mg.size();
-              // With an IMU, an unguided solution far from it is a repetitive-texture trap.
-              if (g2 && useImu && angleBetween(rg.R, Rimu) > deg2rad(15)) g2 = false;
-              if (g2) {
-                m = mg;
-                rr = rg;
-                good = true;
-                pm.guided = false;
-              }
-            }
-          }
-          if (good) {
-            pm.R_ji = rr.R;
-            pm.candidates = (int)m.size();
-            for (int k : rr.inliers) pm.inliers.push_back(m[k]);
-            std::lock_guard<std::mutex> lk(pairsMutex);
-            pairs.push_back(std::move(pm));
-          }
-          ++pdone;
-        }
-      });
-      std::sort(pairs.begin(), pairs.end(), [](auto& a, auto& b) { return a.i != b.i ? a.i < b.i : a.j < b.j; });
-      progress(0.42, "match");
-      for (auto& pm : pairs) frames[pm.i].matched = frames[pm.j].matched = true;
-      lap("match");
+      matchPairs(candidates, [&](int i, int j) {
+        double drift = kDriftAllowance * dtSec(i, j);
+        return Prediction{frames[j].R_imu.transpose() * frames[i].R_imu, deg2rad(8.0),
+                          std::min(kPi, deg2rad(15.0) + drift)};
+      }, 1234);
+      progress(0.38, "match");
 
       // ---------------------------------------------------------------- align
-      if (!useImu) {
-        // Initialise by a maximum spanning tree over inlier counts.
-        std::vector<int> parent(N, -1);
+      // Initialise by a maximum spanning tree over inlier counts. The root keeps
+      // its IMU orientation (right tilt, arbitrary yaw); frames no match reaches
+      // hang off their nearest neighbour in time through the IMU.
+      {
         std::vector<bool> in(N, false);
-        std::vector<std::vector<const PairMatch*>> adj(N);
+        std::vector<int> degree(N, 0);
         for (auto& pm : pairs) {
-          adj[pm.i].push_back(&pm);
-          adj[pm.j].push_back(&pm);
+          degree[pm.i] += (int)pm.inliers.size();
+          degree[pm.j] += (int)pm.inliers.size();
         }
-        int root = 0;
-        for (int i = 0; i < N; ++i)
-          if (adj[i].size() > adj[root].size()) root = i;
+        int root = (int)(std::max_element(degree.begin(), degree.end()) - degree.begin());
         in[root] = true;
-        frames[root].R = Mat3::Identity();
+        frames[root].R = useImu ? frames[root].R_imu : Mat3::Identity();
         for (int added = 1; added < N; ++added) {
           const PairMatch* best = nullptr;
           for (auto& pm : pairs)
@@ -428,29 +462,135 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
           }
         }
         int connected = (int)std::count(in.begin(), in.end(), true);
-        if (connected < 2) return fail(OS_ERR_INTERNAL, "no overlapping frames could be matched");
-        // Frames not connected keep identity; drop them from the output below.
-        for (int i = 0; i < N; ++i) frames[i].matched = in[i] && frames[i].matched;
+        if (connected < 2 && !useImu) return fail(OS_ERR_INTERNAL, "no overlapping frames could be matched");
+        if (useImu) {
+          for (int i = 0; i < N; ++i) {
+            if (in[i]) continue;
+            int best = -1;
+            for (int j = 0; j < N; ++j)
+              if (in[j] && (best < 0 || dtSec(i, j) < dtSec(i, best))) best = j;
+            if (best < 0) best = root;
+            // R_i = R_best * (R_imu_best^T R_imu_i)
+            frames[i].R = frames[best].R * frames[best].R_imu.transpose() * frames[i].R_imu;
+          }
+        } else {
+          // Images only: frames not connected keep identity and are dropped from the output.
+          for (int i = 0; i < N; ++i) frames[i].matched = in[i];
+        }
+        for (auto& pm : pairs) frames[pm.i].matched = frames[pm.j].matched = true;
+        if (!useImu)
+          for (int i = 0; i < N; ++i) frames[i].matched = frames[i].matched && in[i];
       }
+
       BundleOptions bo;
-      bo.useImuPrior = useImu;
-      if (useImu) {
-        // Capture order: by timestamp when recorded, else as listed.
-        std::vector<int> order(N);
-        std::iota(order.begin(), order.end(), 0);
-        bool haveTime = true;
-        for (auto& f : S.frames) haveTime &= f.t_ns != 0;
-        if (haveTime)
-          std::stable_sort(order.begin(), order.end(),
-                           [&](int a, int b) { return S.frames[a].t_ns < S.frames[b].t_ns; });
-        for (int k = 0; k + 1 < N; ++k) bo.sequence.push_back({order[k], order[k + 1]});
+      bo.useImuPrior = false;
+      bo.tiltPrior = useImu;
+      bo.gaugeFrame = 0;
+      {
+        int best = 0, bestN = -1;
+        std::vector<int> cnt(N, 0);
+        for (auto& pm : pairs) cnt[pm.i] += (int)pm.inliers.size(), cnt[pm.j] += (int)pm.inliers.size();
+        for (int i = 0; i < N; ++i)
+          if (cnt[i] > bestN) best = i, bestN = cnt[i];
+        bo.gaugeFrame = best;
       }
+      auto setSequence = [&](double driftRadPerS) {
+        bo.sequence.clear();
+        bo.sequenceSigmaRad.clear();
+        if (!useImu) return;
+        for (int k = 0; k + 1 < N; ++k) {
+          int a = order[k], b = order[k + 1];
+          bo.sequence.push_back({a, b});
+          bo.sequenceSigmaRad.push_back(deg2rad(0.5) + 1.5 * driftRadPerS * dtSec(a, b));
+        }
+      };
+      setSequence(kDriftAllowance);
       bo.cauchyPx = 2.0 / regScale;
-      bo.refineExtrinsic = useImu && pairs.size() >= 6;
       // Debug knobs for experiments.
       if (getenv("OS_NO_FRAME_FOCAL")) bo.refineFrameFocal = false;
       bo.refinePrincipalPoint = pairs.size() >= 8 && !getenv("OS_NO_PP");
       BundleResult br = bundleAdjust(frames, pairs, K, bo);
+
+      // The IMU's yaw drift, measured against the frames the images have tied
+      // together, and taken out of every frame's IMU orientation: interpolated in
+      // time between anchored frames, extrapolated at the median rate beyond them.
+      // Frames no match reaches yet then move to where the corrected IMU puts them,
+      // which is where the next round looks for their overlaps.
+      auto tSec = [&](int i) { return haveTime ? (S.frames[i].t_ns - S.frames[order[0]].t_ns) * 1e-9 : 3.0 * rank[i]; };
+      std::vector<bool> anchored(N, false);
+      auto correctDrift = [&]() -> double {
+        // Main component of the match graph (the one holding the gauge frame).
+        std::vector<int> comp(N);
+        std::iota(comp.begin(), comp.end(), 0);
+        std::function<int(int)> find = [&](int x) { return comp[x] == x ? x : comp[x] = find(comp[x]); };
+        for (auto& pm : pairs) comp[find(pm.i)] = find(pm.j);
+        int mainRoot = find(bo.gaugeFrame);
+        std::vector<double> at, ae;
+        for (int k = 0; k < N; ++k) {
+          int i = order[k];
+          anchored[i] = find(i) == mainRoot && frames[i].matched;
+          if (!anchored[i]) continue;
+          Mat3 M = frames[i].R_imu * frames[i].R.transpose();
+          double e = std::atan2(M(1, 0) - M(0, 1), M(0, 0) + M(1, 1));
+          if (!ae.empty()) e = ae.back() + std::remainder(e - ae.back(), 2 * kPi);
+          at.push_back(tSec(i));
+          ae.push_back(e);
+        }
+        if (ae.size() < 2) return 0.0;
+        std::vector<double> slopes;
+        for (size_t k = 0; k + 1 < ae.size(); ++k)
+          if (at[k + 1] - at[k] > 0.05) slopes.push_back((ae[k + 1] - ae[k]) / (at[k + 1] - at[k]));
+        double rate = 0;
+        if (!slopes.empty()) {
+          std::nth_element(slopes.begin(), slopes.begin() + slopes.size() / 2, slopes.end());
+          rate = slopes[slopes.size() / 2];
+        }
+        for (int i = 0; i < N; ++i) {
+          double t = tSec(i), e;
+          auto hi = std::lower_bound(at.begin(), at.end(), t);
+          if (hi == at.begin()) e = ae.front() + rate * (t - at.front());
+          else if (hi == at.end()) e = ae.back() + rate * (t - at.back());
+          else {
+            size_t k = hi - at.begin();
+            double w = (t - at[k - 1]) / std::max(1e-9, at[k] - at[k - 1]);
+            e = ae[k - 1] + w * (ae[k] - ae[k - 1]);
+          }
+          frames[i].R_imu = Eigen::AngleAxisd(-e, Vec3::UnitZ()).toRotationMatrix() * frames[i].R_imu;
+          if (!anchored[i]) frames[i].R = frames[i].R_imu;
+        }
+        return std::abs(rate);
+      };
+      double driftRate = 0;
+      if (useImu) {
+        driftRate = correctDrift();
+        rep["imu"] = {{"drift_deg_per_s", rad2deg(driftRate)}};
+        size_t before = pairs.size();
+        for (int round = 0; round < 4; ++round) {
+          // With the drift taken out, consecutive shots agree with the IMU again.
+          setSequence(deg2rad(0.3) / 3.0);
+          updateRays(K);
+          std::vector<std::pair<int, int>> more;
+          for (int i = 0; i < N; ++i)
+            for (int j = i + 1; j < N; ++j)
+              if (!tried.count({i, j}) && overlapOf(frames[i].R, frames[j].R) > 0.10) more.push_back({i, j});
+          size_t had = pairs.size();
+          if (!more.empty()) {
+            matchPairs(more, [&](int i, int j) {
+              bool tight = anchored[i] && anchored[j];
+              return Prediction{frames[j].R.transpose() * frames[i].R, deg2rad(tight ? 4.0 : 10.0),
+                                deg2rad(tight ? 8.0 : 20.0)};
+            }, 9876 + round * 100);
+            for (auto& pm : pairs) frames[pm.i].matched = frames[pm.j].matched = true;
+          }
+          br = bundleAdjust(frames, pairs, K, bo);
+          if (pairs.size() == had) break;
+          correctDrift();
+        }
+        rep["pairs_found_after_alignment"] = pairs.size() - before;
+      }
+      progress(0.44, "match");
+      lap("match");
+
       // Drop gross outliers and refine once more.
       {
         const double cut = 4.0 * bo.cauchyPx / K.f;
