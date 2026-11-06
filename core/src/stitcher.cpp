@@ -8,6 +8,8 @@
 #include <Eigen/Eigenvalues>
 #include <Eigen/SVD>
 #include <json.hpp>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <numeric>
 #include <opencv2/core/utility.hpp>
@@ -567,6 +569,57 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       cv::imwrite(std::string(o.debug_dir) + "/labels.png", vis);
     }
 
+    // Polar caps: blended again in a gnomonic projection, where seams and
+    // pyramid filters are not stretched the way equirect rows are near the poles.
+    struct Cap {
+      bool top;
+      Canvas big, small;
+      cv::Mat labels;
+      std::unique_ptr<MultiBandBlender> blender;
+      int fed = 0;
+    };
+    std::vector<Cap> caps;
+    const double capZen = deg2rad(40.0);
+    if (o.pole_blend && !preview) {
+      int capLevels = std::max(3, autoBlendLevels(W) - 2);
+      int align = 1 << capLevels;
+      int S = (int)std::ceil(2 * std::tan(capZen) * W / (2 * kPi) / align) * align;
+      int Ss = std::max(64, S / 4 / 8 * 8);
+      for (int t = 0; t < 2; ++t) {
+        Cap cap{t == 0, Canvas::cap(t == 0, S, capZen), Canvas::cap(t == 0, Ss, capZen), {}, nullptr};
+        std::vector<Warped> cw(N);
+        std::vector<const Warped*> cwp;
+        std::vector<int> cIdx;
+        for (int i = 0; i < N; ++i) {
+          if (!include[i]) continue;
+          WarpParams wp;
+          wp.R = frames[i].R;
+          wp.K = Ks;
+          wp.K.f *= frames[i].focalScale;
+          wp.cubic = false;
+          for (int c = 0; c < 3; ++c) wp.gain[c] = corr[i][c];
+          std::copy(vig, vig + 3, wp.vig);
+          Footprint fp = frameFootprint(cap.small, wp.R, wp.K, small[i].size());
+          if (fp.empty()) continue;
+          cw[i] = warpFrame(small[i], cap.small, wp, fp, kWarpEdgeDist);
+          if (cv::countNonZero(cw[i].mask) == 0) continue;
+          cwp.push_back(&cw[i]);
+          cIdx.push_back(i);
+        }
+        if (cwp.empty()) continue;
+        cv::Mat local = findSeams(cwp, cap.small, o.seam_mode == 0);
+        cap.labels = cv::Mat(local.size(), CV_16U);
+        for (int y = 0; y < local.rows; ++y)
+          for (int x = 0; x < local.cols; ++x) {
+            uint16_t l = local.at<uint16_t>(y, x);
+            cap.labels.at<uint16_t>(y, x) = l == kNoLabel ? kNoLabel : (uint16_t)cIdx[l];
+          }
+        cap.blender = std::make_unique<MultiBandBlender>(cap.big, capLevels);
+        caps.push_back(std::move(cap));
+      }
+    }
+    lap("cap_seams");
+
     // ---------------------------------------------------------------- blend
     Canvas canvas = Canvas::equirect(W);
     const int levels = o.blend_bands > 0 ? o.blend_bands : autoBlendLevels(W) - (preview ? 1 : 0);
@@ -592,6 +645,32 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       wp.cubic = true;
       for (int c = 0; c < 3; ++c) wp.gain[c] = corr[i][c];
       std::copy(vig, vig + 3, wp.vig);
+      for (Cap& cap : caps) {
+        Footprint cfp = frameFootprint(cap.big, wp.R, wp.K, img.size());
+        if (cfp.empty()) continue;
+        Warped cw = warpFrame(img, cap.big, wp, cfp, kWarpEncode16);
+        cv::Mat cwt(cw.mask.size(), CV_8U, cv::Scalar(0));
+        const double s2 = (double)cap.small.width / cap.big.width;
+        int any = 0;
+        for (int y = 0; y < cfp.roi.height; ++y) {
+          int ly = std::min(cap.labels.rows - 1, (int)((cfp.roi.y + y + 0.5) * s2));
+          const uint16_t* L = cap.labels.ptr<uint16_t>(ly);
+          const uint8_t* m = cw.mask.ptr<uint8_t>(y);
+          uint8_t* wt = cwt.ptr<uint8_t>(y);
+          for (int x = 0; x < cfp.roi.width; ++x) {
+            if (!m[x]) continue;
+            int lx = std::min(cap.labels.cols - 1, (int)((cfp.roi.x + x + 0.5) * s2));
+            if (L[lx] == i) {
+              wt[x] = 255;
+              any = 1;
+            }
+          }
+        }
+        if (any) {
+          cap.blender->feed(cw.img, cw.mask, cwt, cfp);
+          ++cap.fed;
+        }
+      }
       Footprint fp = frameFootprint(canvas, wp.R, wp.K, img.size());
       Warped w = warpFrame(img, canvas, wp, fp, kWarpEncode16);
       img.release();
@@ -625,6 +704,16 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     cv::Mat out8;
     out16.convertTo(out8, CV_8UC3, 255.0 / kBlendScale);
     out16.release();
+    for (Cap& cap : caps) {
+      if (!cap.fed) continue;
+      cv::Mat c16, cCov, c8;
+      cap.blender->finish(c16, cCov);
+      c16.convertTo(c8, CV_8UC3, 255.0 / kBlendScale);
+      if (o.debug_dir) cv::imwrite(std::string(o.debug_dir) + (cap.top ? "/cap_top.jpg" : "/cap_bottom.jpg"), c8);
+      compositeCap(out8, c8, cCov, cap.top, std::tan(capZen), 60.0, 10.0);
+    }
+    caps.clear();
+    lap("caps");
     // Holes: a small one at a pole (under the hand or tripod, a skipped zenith)
     // is inpainted; anything bigger makes this a partial sphere, cropped below.
     auto rowFractions = [&]() {
