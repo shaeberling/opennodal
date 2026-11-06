@@ -62,7 +62,7 @@ the source (PSNR/SSIM within ±75° latitude, after aligning the two by phase co
 
 | Stage | What it does | Where |
 | --- | --- | --- |
-| Register | Decode at ~1.2 MP (JPEG DCT scaling), SIFT with RootSIFT descriptors; frames with < 400 keypoints are re-detected at a lower contrast threshold. Two frames at a time: SIFT upsamples 2x internally | `stitcher.cpp`, `features.cpp` |
+| Register | Decode at ~1.2 MP (JPEG DCT scaling), SIFT with RootSIFT descriptors; frames with < 400 keypoints are re-detected at a lower contrast threshold. Two frames at a time: SIFT upsamples 2x internally. Cached per frame as `<frame>.feat`; the app fills that cache with `os_prepare_frame` during capture | `stitcher.cpp`, `features.cpp` |
 | Match | Pairs whose IMU-predicted overlap is > 10 %; guided matching within 8° of the IMU prediction (ratio test among those candidates, mutual check); 2-point rotation RANSAC with MSAC scoring, Kabsch refinement; a looser retry for parallax; unguided fallback rejected if > 15° from the IMU | `matching.cpp`, `rotation_solver.cpp` |
 | Align | Levenberg–Marquardt over rotations, focal, k1, k2, principal point, per-frame focal scale (1 % prior, absorbs focus breathing) and a camera-to-IMU rotation; angular residuals with a Cauchy loss; absolute IMU prior (σ 2°) plus relative priors between consecutive shots (σ 0.5°), so frames with no matches stay where their neighbours put them | `bundle.cpp` |
 | Level, orient | Rotate so IMU gravity points down; yaw so the first horizon frame is the image centre; heading from `north_heading_of_y_deg` | `stitcher.cpp` |
@@ -104,6 +104,8 @@ while other builds were running:
 - **Real photographs (PASSTA):** Lunch Room Blue (11 frames, 52° portrait, dim) and Lunch Room
   (8 frames, 10 mm lens, ~105°) stitch without visible seams; the wide-angle focal length comes
   out within 0.1 % of the published calibration.
-- **8192 x 4096:** ~7 s on an idle M4. Live heap peaks at ~580 MB, while the frames that contain a
+- **Preview then full:** with features prepared during capture, the 2048-wide preview takes ~1.2 s;
+  the full stitch then reuses `alignment.json` and only warps, seams and blends (~4 s at 8K).
+- **8192 x 4096:** ~7 s on an idle M4 from scratch. Live heap peaks at ~580 MB, while the frames that contain a
   pole are blended (the target is < 700 MB); macOS reports ~1 GB resident because its allocator
   keeps freed pages.
