@@ -24,6 +24,10 @@ object AndroidNativeCore {
         software: String?, debugDir: String?, sink: ProgressSink?,
     ): Int
     @JvmStatic external fun prepareFrame(path: String, width: Int, height: Int, numThreads: Int): Int
+    @JvmStatic external fun registerPair(
+        frameA: String, qA: DoubleArray, frameB: String, qB: DoubleArray,
+        width: Int, height: Int, focalPx: Double, windowDeg: Double,
+    ): DoubleArray
     @JvmStatic external fun simOpen(path: String, width: Int, height: Int, hfov: Double, vignetting: Double, noise: Double, quality: Int): Long
     @JvmStatic external fun simClose(handle: Long)
     @JvmStatic external fun simRenderRgba(handle: Long, q: DoubleArray, exposure: Double, width: Int, height: Int, out: ByteArray): Int
@@ -58,6 +62,15 @@ private object JniStitchCore : StitchCore {
 
     override fun prepareFrame(framePath: String, width: Int, height: Int, numThreads: Int) =
         AndroidNativeCore.prepareFrame(framePath, width, height, numThreads)
+
+    override fun registerPair(
+        frameA: String, qA: Quaternion, frameB: String, qBPredicted: Quaternion,
+        width: Int, height: Int, focalPx: Double, windowDeg: Double,
+    ): Registration? {
+        val r = AndroidNativeCore.registerPair(frameA, qA.toArray(), frameB, qBPredicted.toArray(), width, height, focalPx, windowDeg)
+        val n = r[0].toInt()
+        return if (n <= 0) null else Registration(Quaternion(r[1], r[2], r[3], r[4]), n)
+    }
 
     override fun openSim(scenePath: String, options: SimOptions): SimScene? {
         val h = AndroidNativeCore.simOpen(

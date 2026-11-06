@@ -117,6 +117,23 @@ int os_stitch(const char* session_dir, const char* output_path,
  */
 int os_prepare_frame(const char* frame_path, int width, int height, const os_stitch_options* opts);
 
+/**
+ * Registers a captured frame b against an earlier frame a (both prepared with
+ * os_prepare_frame, or prepared on the fly) and returns b's orientation as the
+ * images see it, given a's. This lets the app measure the IMU's drift while the
+ * capture goes on.
+ *
+ * q_a:     world_from_device of frame a (w x y z), trusted.
+ * q_b_in:  the IMU's (drift-corrected) world_from_device for frame b: the prediction.
+ * width/height/focal_px: the session camera (upright frame size, focal in pixels).
+ * window_deg: how far the prediction may be off (search radius; e.g. 10).
+ * q_b_out: b's world_from_device consistent with a and the images.
+ * Returns the number of inlier matches (0 when the frames could not be
+ * registered) or a negative OS_ERR_* code.
+ */
+int os_register_pair(const char* frame_a, const double q_a[4], const char* frame_b, const double q_b_in[4],
+                     int width, int height, double focal_px, double window_deg, double q_b_out[4]);
+
 /* ------------------------------------------------------------------------ */
 /* Simulated camera (desktop tests, emulator / simulator demo mode)          */
 /* ------------------------------------------------------------------------ */

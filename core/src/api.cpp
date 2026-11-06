@@ -12,6 +12,9 @@
 
 #include "cube.h"
 #include "feature_extractor.h"
+#include "matching.h"
+#include "pipeline.h"
+#include "rotation_solver.h"
 #include "planner.h"
 #include "sim.h"
 #include "stitcher.h"
@@ -154,4 +157,74 @@ int os_prepare_frame(const char* frame_path, int width, int height, const os_sti
   }
   if (o.num_threads > 0) cv::setNumThreads(prevThreads);
   return rc;
+}
+
+int os_register_pair(const char* frame_a, const double q_a[4], const char* frame_b, const double q_b_in[4],
+                     int width, int height, double focal_px, double window_deg, double q_b_out[4]) {
+  if (!frame_a || !frame_b || !q_a || !q_b_in || !q_b_out || width <= 0 || height <= 0 || focal_px <= 0)
+    return OS_ERR_ARGS;
+  try {
+    os_stitch_options o;
+    os_default_stitch_options(&o);
+    const cv::Size full(width, height);
+    const double regScale = std::min(1.0, std::sqrt(o.max_registration_pixels / ((double)width * height)));
+    Intrinsics K;
+    K.f = focal_px;
+    K.cx = (width - 1) / 2.0;
+    K.cy = (height - 1) / 2.0;
+    RegFrame A, B;
+    for (auto [path, F] : {std::make_pair(frame_a, &A), std::make_pair(frame_b, &B)}) {
+      FrameFeatures ff;
+      if (!frameFeatures(path, full, regScale, ff, true)) return OS_ERR_IO;
+      F->fullSize = full;
+      F->desc = ff.desc;
+      for (const auto& p : ff.pts) {
+        F->pts.emplace_back(p.x, p.y);
+        F->rays.push_back(K.unproject(p.x, p.y));
+      }
+    }
+    const Mat3 Ra = worldFromCamera(Quat(q_a[0], q_a[1], q_a[2], q_a[3]));
+    const Mat3 Rb = worldFromCamera(Quat(q_b_in[0], q_b_in[1], q_b_in[2], q_b_in[3]));
+    const Mat3 pred = Rb.transpose() * Ra;  // camera b from camera a
+    const double window = deg2rad(std::clamp(window_deg, 1.0, 60.0));
+    const double thr = 2.5 / (K.f * regScale);
+    auto solve = [&](const std::vector<std::pair<int, int>>& m) {
+      std::vector<Vec3> a(m.size()), b(m.size());
+      for (size_t k = 0; k < m.size(); ++k) {
+        a[k] = A.rays[m[k].first];
+        b[k] = B.rays[m[k].second];
+      }
+      return ransacRotation(a, b, thr, 0.999, 1000, 77);
+    };
+    auto strong = [](const RotationRansacResult& r, size_t n) {
+      return r.inliers.size() >= 25 && r.inliers.size() > 8 + 0.3 * n;
+    };
+    RotationRansacResult best;
+    auto m = matchGuided(A, B, pred, K, window, 0.85);
+    bool ok = false;
+    if (m.size() >= 8) {
+      best = solve(m);
+      ok = strong(best, m.size());
+    }
+    if (!ok) {
+      auto mg = matchGlobal(A, B, 0.8);
+      if (mg.size() >= 8) {
+        auto rg = solve(mg);
+        if (strong(rg, mg.size()) && angleBetween(rg.R, pred) < window + deg2rad(5)) {
+          best = rg;
+          ok = true;
+        }
+      }
+    }
+    if (!ok) return 0;
+    // R_b = R_a * R_ba^T, with R_ba = R_b^T R_a.
+    Quat qb = worldFromDevice(Ra * best.R.transpose());
+    q_b_out[0] = qb.w();
+    q_b_out[1] = qb.x();
+    q_b_out[2] = qb.y();
+    q_b_out[3] = qb.z();
+    return (int)best.inliers.size();
+  } catch (...) {
+    return OS_ERR_INTERNAL;
+  }
 }

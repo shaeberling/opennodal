@@ -23,7 +23,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  * than reading a cache file that is still being written.
  */
 object FramePreparer {
-    private data class Job(val core: StitchCore, val path: String, val width: Int, val height: Int)
+    private data class Job(
+        val core: StitchCore, val path: String, val width: Int, val height: Int,
+        val then: (suspend () -> Unit)?,
+    )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val queue = Channel<Job>(Channel.UNLIMITED)
@@ -35,6 +38,7 @@ object FramePreparer {
                 try {
                     val rc = job.core.prepareFrame(job.path, job.width, job.height)
                     if (rc != OS_OK) Platform.log("Prepare", "os_prepare_frame ${job.path} -> $rc")
+                    job.then?.invoke()
                 } catch (e: Throwable) {
                     Platform.log("Prepare", "os_prepare_frame ${job.path} failed: $e")
                 } finally {
@@ -44,9 +48,10 @@ object FramePreparer {
         }
     }
 
-    fun enqueue(core: StitchCore, framePath: String, width: Int, height: Int) {
+    /** [then] runs on the preparer once the frame is prepared (in queue order). */
+    fun enqueue(core: StitchCore, framePath: String, width: Int, height: Int, then: (suspend () -> Unit)? = null) {
         pending.update { it + 1 }
-        queue.trySend(Job(core, framePath, width, height))
+        queue.trySend(Job(core, framePath, width, height, then))
     }
 
     /** Waits until every queued frame is prepared (or [timeoutMs] passes). */

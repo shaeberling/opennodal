@@ -1,9 +1,14 @@
 package com.saschah.opensphere.core
 
+import kotlinx.cinterop.set
+
+import kotlinx.cinterop.DoubleVar
+
 import com.saschah.opensphere.core.native.os_default_stitch_options
 import com.saschah.opensphere.core.native.os_equirect_to_cube
 import com.saschah.opensphere.core.native.os_plan_targets
 import com.saschah.opensphere.core.native.os_prepare_frame
+import com.saschah.opensphere.core.native.os_register_pair
 import com.saschah.opensphere.core.native.os_sim_capture_jpeg
 import com.saschah.opensphere.core.native.os_sim_close
 import com.saschah.opensphere.core.native.os_sim_open
@@ -91,6 +96,19 @@ private object CinteropStitchCore : StitchCore {
         os_default_stitch_options(o.ptr)
         o.num_threads = numThreads
         os_prepare_frame(framePath, width, height, o.ptr)
+    }
+
+    override fun registerPair(
+        frameA: String, qA: Quaternion, frameB: String, qBPredicted: Quaternion,
+        width: Int, height: Int, focalPx: Double, windowDeg: Double,
+    ): Registration? = memScoped {
+        val a = allocArray<DoubleVar>(4)
+        val b = allocArray<DoubleVar>(4)
+        val out = allocArray<DoubleVar>(4)
+        qA.toArray().forEachIndexed { i, v -> a[i] = v }
+        qBPredicted.toArray().forEachIndexed { i, v -> b[i] = v }
+        val n = os_register_pair(frameA, a, frameB, b, width, height, focalPx, windowDeg, out)
+        if (n <= 0) null else Registration(Quaternion(out[0], out[1], out[2], out[3]), n)
     }
 
     override fun openSim(scenePath: String, options: SimOptions): SimScene? = memScoped {

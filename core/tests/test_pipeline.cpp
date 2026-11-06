@@ -3,6 +3,7 @@
 #include <fstream>
 #include <json.hpp>
 
+#include "geometry.h"
 #include "opensphere/opensphere.h"
 #include "test.h"
 
@@ -55,4 +56,34 @@ TEST(missing_session_reports_error) {
   int rc = os_stitch("/nonexistent/session", "/tmp/x.jpg", nullptr, nullptr, nullptr, report, sizeof report);
   CHECK(rc == OS_ERR_SESSION);
   CHECK(std::string(report).find("error") != std::string::npos);
+}
+
+TEST(register_pair_recovers_rotation_through_imu_drift) {
+  std::string scene = std::string(OPENSPHERE_TESTDATA) + "/scenes/canary_wharf.jpg";
+  if (!std::filesystem::exists(scene)) return;
+  std::string dir = std::filesystem::temp_directory_path().string() + "/opensphere_test_register";
+  std::filesystem::remove_all(dir);
+  CHECK(synthesizeForTest(scene, dir, 900, 1200, 0.0, 0.0, 3) == 0);
+  // Frames 1 and 2 are neighbours on the horizon; read their true orientations.
+  std::ifstream in(dir + "/session.json");
+  auto j = nlohmann::json::parse(in);
+  auto gt = j["ground_truth"]["q"];
+  double qa[4], qbTrue[4];
+  for (int k = 0; k < 4; ++k) {
+    qa[k] = gt[0][k];
+    qbTrue[k] = gt[1][k];
+  }
+  // A drifted prediction: 6 degrees of yaw error.
+  os::Quat drift(Eigen::AngleAxisd(os::deg2rad(6.0), os::Vec3::UnitZ()));
+  os::Quat pred = drift * os::Quat(qbTrue[0], qbTrue[1], qbTrue[2], qbTrue[3]);
+  double qin[4] = {pred.w(), pred.x(), pred.y(), pred.z()}, qout[4];
+  double f = j["camera"]["focal_px"];
+  int n = os_register_pair((dir + "/frames/0001.jpg").c_str(), qa, (dir + "/frames/0002.jpg").c_str(), qin, 900, 1200,
+                           f, 10.0, qout);
+  CHECK(n >= 25);
+  os::Quat got(qout[0], qout[1], qout[2], qout[3]), want(qbTrue[0], qbTrue[1], qbTrue[2], qbTrue[3]);
+  double err = os::rad2deg(got.angularDistance(want));
+  std::fprintf(stderr, "  %d inliers, error %.3f deg\n", n, err);
+  CHECK(err < 0.1);
+  std::filesystem::remove_all(dir);
 }

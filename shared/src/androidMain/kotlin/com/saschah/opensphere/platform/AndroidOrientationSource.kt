@@ -27,6 +27,13 @@ class AndroidOrientationSource(context: Context) : OrientationSource, SensorEven
     private val sm = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
     private val game: Sensor? = sm.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
     private val rv: Sensor? = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+    private val gyro: Sensor? = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE)
+    private val gyroRaw: Sensor? = sm.getDefaultSensor(Sensor.TYPE_GYROSCOPE_UNCALIBRATED)
+    private val accel: Sensor? = sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+
+    /** Raw sensor log for diagnosing drift (sensors.csv in the session). Sensor thread only. */
+    @Volatile
+    private var log: java.io.BufferedWriter? = null
     private var thread: HandlerThread? = null
     private var listener: ((OrientationSample) -> Unit)? = null
     private var lastGame: Quaternion? = null
@@ -47,7 +54,27 @@ class AndroidOrientationSource(context: Context) : OrientationSource, SensorEven
         rv?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME, h) }
     }
 
+    override fun logTo(path: String?) {
+        val h = thread?.looper?.let { Handler(it) }
+        val open = {
+            log?.close()
+            log = path?.let {
+                java.io.File(it).bufferedWriter().also { w ->
+                    w.write("sensor,t_ns,v0,v1,v2,v3,v4,v5,accuracy\n")
+                }
+            }
+            if (log != null) {
+                // Extra streams only while logging; the guidance needs just the two rotation vectors.
+                val hh = thread?.looper?.let { Handler(it) }
+                for (s in listOfNotNull(gyro, gyroRaw, accel)) sm.registerListener(this, s, SensorManager.SENSOR_DELAY_GAME, hh)
+            }
+        }
+        if (h != null) h.post { open() } else open()
+    }
+
     override fun stop() {
+        log?.let { w -> runCatching { w.close() } }
+        log = null
         sm.unregisterListener(this)
         thread?.quitSafely()
         thread = null
@@ -62,6 +89,20 @@ class AndroidOrientationSource(context: Context) : OrientationSource, SensorEven
     }
 
     override fun onSensorChanged(event: SensorEvent) {
+        log?.let { w ->
+            val name = when (event.sensor.type) {
+                Sensor.TYPE_GAME_ROTATION_VECTOR -> "game"
+                Sensor.TYPE_ROTATION_VECTOR -> "rv"
+                Sensor.TYPE_GYROSCOPE -> "gyro"
+                Sensor.TYPE_GYROSCOPE_UNCALIBRATED -> "gyro_uncal"
+                Sensor.TYPE_ACCELEROMETER -> "accel"
+                else -> "other"
+            }
+            val sb = StringBuilder(96).append(name).append(',').append(event.timestamp)
+            for (i in 0 until 6) sb.append(',').append(if (i < event.values.size) event.values[i] else "")
+            sb.append(',').append(event.accuracy).append('\n')
+            runCatching { w.write(sb.toString()) }
+        }
         when (event.sensor.type) {
             Sensor.TYPE_GAME_ROTATION_VECTOR -> {
                 val q = quatOf(event.values)

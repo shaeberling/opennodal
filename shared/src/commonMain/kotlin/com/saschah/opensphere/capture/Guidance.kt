@@ -72,6 +72,12 @@ class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
     private var onTargetIndex: Int = -1
     var busy: Boolean = false
 
+    /**
+     * Extra angular rate tolerated while the IMU's drift is still unknown: a
+     * drifting yaw looks like slow rotation, and the first shots must still fire.
+     */
+    var rateAllowanceRadPerS: Double = 0.0
+
     fun reset() {
         onTargetSinceNs = null
         onTargetIndex = -1
@@ -87,7 +93,7 @@ class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
         val err = angleBetween(axis, nearest.dir)
         val roll = portraitRoll(q)
         val rollOk = abs(nearest.plan.pitchDeg.toRad()) > rules.rollFreePitchRad || abs(roll) <= rules.maxRollRad
-        val steady = rateRadPerS < rules.maxRateRadPerS
+        val steady = rateRadPerS < rules.maxRateRadPerS + rateAllowanceRadPerS
         val ok = err < rules.maxErrorRad && steady && rollOk && !busy
         if (!ok || nearest.index != onTargetIndex) {
             onTargetSinceNs = if (ok) tNs else null

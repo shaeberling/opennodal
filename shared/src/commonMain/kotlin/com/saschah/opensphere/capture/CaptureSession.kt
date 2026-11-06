@@ -73,8 +73,14 @@ class CaptureSession(
     retakeTargets: List<Int>?,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** Raw IMU orientation: what frames are tagged with (the stitcher models the drift). */
     val buffer = OrientationBuffer()
-    private val shutter = AutoShutter()
+    /** The same with the yaw drift taken out: what the guidance shows and the shutter judges. */
+    private val corrected = OrientationBuffer(512)
+    val drift = YawDrift()
+    /** Frames of this run registered by the images: frame index -> world_from_device. */
+    private val vision = HashMap<Int, Quaternion>()
+    private val shutter = AutoShutter().apply { rateAllowanceRadPerS = UNKNOWN_DRIFT_ALLOWANCE }
     private val sessionLock = Mutex()
 
     private val state = MutableStateFlow(CaptureUiState())
@@ -127,6 +133,8 @@ class CaptureSession(
             state.value = state.value.copy(frames = placed + state.value.frames)
         }
         orientationSource.start(::onSample)
+        // Raw sensor streams, for diagnosing drift on real devices.
+        info?.let { orientationSource.logTo((it.dir / "sensors.csv").toString()) }
     }
 
     private fun newSession(spec: CameraSpec, hfov: Double, vfov: Double): Session {
@@ -156,9 +164,12 @@ class CaptureSession(
 
     private fun onSample(s: OrientationSample) {
         buffer.add(s)
-        val rate = buffer.angularRate() ?: 0.0
-        val g = shutter.update(s.tNs, s.q, rate, unfilled())
-        state.value = state.value.copy(guide = g, orientation = s.q)
+        val qc = drift.correct(s.tNs, s.q)
+        corrected.add(OrientationSample(s.tNs, qc))
+        val rate = corrected.angularRate() ?: 0.0
+        shutter.rateAllowanceRadPerS = if (drift.rateRadPerS == null) UNKNOWN_DRIFT_ALLOWANCE else 0.0
+        val g = shutter.update(s.tNs, qc, rate, unfilled())
+        state.value = state.value.copy(guide = g, orientation = qc)
         if (g.fire && g.nearest != null) {
             shutter.busy = true
             val target = g.nearest.index
@@ -173,7 +184,7 @@ class CaptureSession(
      */
     fun captureNow() {
         if (shutter.busy) return
-        val q = buffer.latest()?.q ?: return
+        val q = corrected.latest()?.q ?: return
         val axis = com.saschah.opensphere.math.opticalAxis(q)
         val target = unfilled().minByOrNull { com.saschah.opensphere.math.angleBetween(axis, it.dir) } ?: return
         shutter.busy = true
@@ -213,14 +224,22 @@ class CaptureSession(
                 info = latest.copy(session = s)
             }
             val spec = camera.spec.value
-            val placed = if (spec != null) placedFrame(n - 1, frame, spec) else null
+            // On the overlay the frame sits where the drift-corrected IMU puts it,
+            // until the images say better (register()).
+            val shown = frame.copy(q = drift.correct(shot.tNs, q).toArray().toList())
+            val placed = if (spec != null) placedFrame(n - 1, shown, spec) else null
             state.value = state.value.copy(
                 filled = state.value.filled + target,
                 frames = if (placed != null) state.value.frames + placed else state.value.frames,
                 message = null,
             )
             shots.tryEmit(target)
-            info?.session?.camera?.let { FramePreparer.enqueue(core, path, it.imageWidth, it.imageHeight) }
+            info?.session?.camera?.let { cam ->
+                val index = n - 1
+                FramePreparer.enqueue(core, path, cam.imageWidth, cam.imageHeight) {
+                    register(index, path, shot.tNs, q, cam)
+                }
+            }
         } catch (e: Exception) {
             Platform.log("Capture", "capture failed: $e")
             state.value = state.value.copy(message = "Capture failed: ${e.message}")
@@ -230,11 +249,67 @@ class CaptureSession(
         }
     }
 
+    /**
+     * Measures the IMU's drift at a new frame: registers it against the nearest
+     * frame this run has already placed by the images, and feeds the result to
+     * [drift]. The first frame is the reference. Runs on the frame preparer.
+     */
+    private fun register(index: Int, path: String, tNs: Long, raw: Quaternion, cam: SessionCamera) {
+        if (vision.isEmpty()) {
+            vision[index] = raw
+            drift.observe(tNs, raw, raw)
+            return
+        }
+        val dir = info?.dir ?: return
+        val frames = info?.session?.frames ?: return
+        val predicted = drift.correct(tNs, raw)
+        val axis = com.saschah.opensphere.math.opticalAxis(predicted)
+        val known = drift.rateRadPerS != null
+        val near = vision.entries
+            .map { it to com.saschah.opensphere.math.angleBetween(axis, com.saschah.opensphere.math.opticalAxis(it.value)) }
+            .filter { it.second < 1.2 * maxOf(cam.focalPx.let { f -> 2 * kotlin.math.atan(cam.imageHeight / 2.0 / f) }, 0.5) }
+            .sortedBy { it.second }
+            .take(3)
+        for ((entry, _) in near) {
+            val (j, qj) = entry
+            val other = frames.getOrNull(j) ?: continue
+            val dt = kotlin.math.abs(tNs - (other.tNs ?: tNs)) / 1e9
+            // Until the drift rate is known, the prediction can be off by the drift since frame j.
+            val windowDeg = if (known) 6.0 else (8.0 + UNKNOWN_DRIFT_DEG_PER_S * dt).coerceAtMost(40.0)
+            val r = core.registerPair(
+                (dir / other.file).toString(), qj, path, predicted,
+                cam.imageWidth, cam.imageHeight, cam.focalPx, windowDeg,
+            ) ?: continue
+            vision[index] = r.q
+            drift.observe(tNs, raw, r.q)
+            Platform.log(
+                "Drift", "frame $index vs $j: ${r.inliers} inliers, yaw drift " +
+                    "${(drift.yawError(tNs) * 180 / kotlin.math.PI).toFloat()} deg, rate " +
+                    "${drift.rateRadPerS?.let { (it * 180 / kotlin.math.PI).toFloat() }} deg/s",
+            )
+            // Re-place it on the overlay where the images put it.
+            val spec = camera.spec.value ?: return
+            val fixed = frames.getOrNull(index)?.copy(q = r.q.toArray().toList()) ?: return
+            val placed = placedFrame(index, fixed, spec)
+            state.value = state.value.copy(
+                frames = state.value.frames.map { if (it.frameIndex == index) placed else it },
+            )
+            return
+        }
+        Platform.log("Drift", "frame $index: no registration")
+    }
+
     private fun placedFrame(index: Int, f: SessionFrame, spec: CameraSpec): PlacedFrame {
         val q = Quaternion(f.q[0], f.q[1], f.q[2], f.q[3])
         val path = info?.dir?.div(f.file)?.toString()
         val thumb = path?.let { decodeImageFile(it, 256) }
         return PlacedFrame(index, f.target, worldFromCamera(q), spec.intrinsics, thumb)
+    }
+
+    companion object {
+        /** What a drifting gyro may look like before two frames have measured it. */
+        const val UNKNOWN_DRIFT_DEG_PER_S = 6.0
+        val UNKNOWN_DRIFT_ALLOWANCE = 5.0 * com.saschah.opensphere.math.DEG
     }
 
     fun close() {

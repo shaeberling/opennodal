@@ -55,6 +55,9 @@ interface SimScene {
  * The C core, as the shared code sees it. Android implements it over JNI
  * (AndroidNativeCore), iOS over cinterop; tests use a fake.
  */
+/** A frame's orientation (world_from_device) measured against another frame, and the evidence for it. */
+data class Registration(val q: Quaternion, val inliers: Int)
+
 interface StitchCore {
     val version: String
     fun planTargets(hfovDeg: Double, vfovDeg: Double, overlap: Double, zenithShots: Int, nadirShots: Int): List<PlanTarget>
@@ -77,6 +80,15 @@ interface StitchCore {
      * call off the main thread, one at a time.
      */
     fun prepareFrame(framePath: String, width: Int, height: Int, numThreads: Int = 2): Int
+
+    /**
+     * os_register_pair: frame b's orientation as the images see it, given frame a's
+     * ([qA], trusted) and a prediction for b. Null when the two could not be registered.
+     */
+    fun registerPair(
+        frameA: String, qA: Quaternion, frameB: String, qBPredicted: Quaternion,
+        width: Int, height: Int, focalPx: Double, windowDeg: Double,
+    ): Registration?
 
     fun openSim(scenePath: String, options: SimOptions): SimScene?
     fun equirectToCube(equirectPath: String, faceSize: Int, outPrefix: String): Int

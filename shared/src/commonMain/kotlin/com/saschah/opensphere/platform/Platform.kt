@@ -16,6 +16,8 @@ data class LaunchOptions(
     val simulated: Boolean? = null,
     /** Autopilot: stop after the preview stitch. */
     val previewOnly: Boolean = false,
+    /** Simulated camera: give its "gyro" a steady yaw drift (deg/s), like an uncalibrated phone. */
+    val simDriftDegPerS: Double = 0.0,
 )
 
 /** Things only the platform can answer. */
@@ -44,6 +46,8 @@ interface OrientationSource {
     fun stop()
     /** Compass heading of world +Y in degrees, once known; null without a magnetometer. */
     val northHeadingOfYDeg: Double?
+    /** Records the raw sensor streams to [path] (CSV) until stopped or called with null. */
+    fun logTo(path: String?) {}
 }
 
 /** What a camera captures, for session.json. */

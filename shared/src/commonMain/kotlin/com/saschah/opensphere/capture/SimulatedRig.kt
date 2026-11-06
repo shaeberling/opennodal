@@ -78,6 +78,17 @@ class SimulatedRig(
     private var ticker: Job? = null
     private var autopilotJob: Job? = null
 
+    /**
+     * A steady yaw drift on the simulated "gyro" (rad/s): the orientation it
+     * reports turns away from the truth the camera renders, as a phone with an
+     * uncalibrated gyro bias does. Frames are rendered from the true pose.
+     */
+    var yawDriftRadPerS: Double = 0.0
+    private val t0Ns = Platform.nowNs()
+    private fun reported(q: Quaternion, tNs: Long): Quaternion =
+        if (yawDriftRadPerS == 0.0) q
+        else (Quaternion.fromAxisAngle(com.saschah.opensphere.math.Vec3(0.0, 0.0, 1.0), yawDriftRadPerS * (tNs - t0Ns) / 1e9) * q).normalized()
+
     override val isSimulated = true
     override val available = true
     override val northHeadingOfYDeg: Double? = 0.0
@@ -116,9 +127,9 @@ class SimulatedRig(
         ticker?.cancel()
         ticker = scope.launch {
             while (isActive) {
-                val s = OrientationSample(Platform.nowNs(), orientation.value)
-                lastSample = s
-                this@SimulatedRig.listener?.invoke(s)
+                val t = Platform.nowNs()
+                lastSample = OrientationSample(t, orientation.value)
+                this@SimulatedRig.listener?.invoke(OrientationSample(t, reported(orientation.value, t)))
                 delay(16)
             }
         }
@@ -191,27 +202,45 @@ class SimulatedRig(
      * and moves on; [onDone] when [unfilled] is empty. A little jitter keeps the
      * stitcher honest.
      */
-    fun startAutopilot(unfilled: () -> List<GuideTarget>, onDone: () -> Unit) {
+    fun startAutopilot(
+        unfilled: () -> List<GuideTarget>,
+        displayed: () -> Quaternion? = { null },
+        onDone: () -> Unit,
+    ) {
         autopilotJob?.cancel()
         autopilotJob = scope.launch {
             val rnd = Random(42)
             delay(800)
+            // Steer like a person: by where the app *shows* the camera pointing, which
+            // differs from the truth by whatever IMU drift it has not taken out.
+            fun offset(): Quaternion {
+                val shown = displayed() ?: return Quaternion(1.0, 0.0, 0.0, 0.0)
+                return (shown * orientation.value.conjugate()).normalized()
+            }
+            fun aimFor(dir: com.saschah.opensphere.math.Vec3): Pair<Double, Double> {
+                val d = offset().conjugate().rotate(dir)
+                return com.saschah.opensphere.math.yawPitchOf(d)
+            }
             while (isActive) {
                 val todo = unfilled()
                 if (todo.isEmpty()) break
-                val axis = com.saschah.opensphere.math.dirFromYawPitch(yaw, pitch)
-                val next = todo.minBy { com.saschah.opensphere.math.angleBetween(axis, it.dir) }
+                val shownAxis = offset().rotate(com.saschah.opensphere.math.dirFromYawPitch(yaw, pitch))
+                val next = todo.minBy { com.saschah.opensphere.math.angleBetween(shownAxis, it.dir) }
                 val jy = (rnd.nextDouble() - 0.5) * 0.8 * DEG
                 val jp = (rnd.nextDouble() - 0.5) * 0.8 * DEG
                 val jr = (rnd.nextDouble() - 0.5) * 2.0 * DEG
-                val targetYaw = next.plan.yawDeg.toRad() + jy
-                val targetPitch = (next.plan.pitchDeg.toRad() + jp).coerceIn(-PI / 2, PI / 2)
-                flyTo(targetYaw, targetPitch, jr)
-                // Hold still until the shutter takes it (or give up and move on).
+                val (ty, tp) = aimFor(next.dir)
+                flyTo(ty + jy, (tp + jp).coerceIn(-PI / 2, PI / 2), jr)
+                // Hold still until the shutter takes it, nudging back onto the dot if it moves
+                // (as the drift estimate settles); give up after a while and move on.
                 var waited = 0
-                while (isActive && unfilled().any { it.index == next.index } && waited < 4000) {
+                while (isActive && unfilled().any { it.index == next.index } && waited < 6000) {
                     delay(50)
                     waited += 50
+                    if (waited % 500 == 0) {
+                        val (ay, ap) = aimFor(next.dir)
+                        setPose(ay + jy, (ap + jp).coerceIn(-PI / 2, PI / 2), jr)
+                    }
                 }
             }
             onDone()

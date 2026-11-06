@@ -75,7 +75,11 @@ fun CaptureScreen(graph: AppGraph, nav: Navigator, screen: Screen.Capture, launc
     val settings by graph.settings.settings.collectAsState()
     val simulated = launch.simulated ?: settings.simulatedCamera ?: Platform.isVirtualDevice
     if (simulated) {
-        val rig = remember { SimulatedRig(graph.core, Platform.simScenePath()) }
+        val rig = remember {
+            SimulatedRig(graph.core, Platform.simScenePath()).apply {
+                yawDriftRadPerS = launch.simDriftDegPerS * com.saschah.opensphere.math.DEG
+            }
+        }
         CaptureContent(graph, nav, screen, launch, rig, rig, rig)
     } else {
         val permission = rememberCameraPermission()
@@ -129,7 +133,7 @@ private fun CaptureContent(
         val s = spec ?: return@LaunchedEffect
         withContext(Dispatchers.Default) { session.begin(s) }
         if (launch.autopilot && rig != null) {
-            rig.startAutopilot({ session.unfilled() }) {
+            rig.startAutopilot({ session.unfilled() }, { session.ui.value.orientation }) {
                 scope.launch {
                     val id = session.info?.id ?: return@launch
                     nav.replace(Screen.Stitch(id))

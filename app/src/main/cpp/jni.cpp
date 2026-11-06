@@ -141,6 +141,21 @@ JNIEXPORT jint JNICALL JNI_FN(prepareFrame)(JNIEnv* env, jclass, jstring path, j
   return os_prepare_frame(p.c_str(), width, height, &o);
 }
 
+// Returns {inliers, w, x, y, z}; inliers <= 0 means not registered.
+JNIEXPORT jdoubleArray JNICALL JNI_FN(registerPair)(JNIEnv* env, jclass, jstring frameA, jdoubleArray qA,
+                                                     jstring frameB, jdoubleArray qB, jint width, jint height,
+                                                     jdouble focalPx, jdouble windowDeg) {
+  double a[4], b[4], out[4] = {1, 0, 0, 0};
+  env->GetDoubleArrayRegion(qA, 0, 4, a);
+  env->GetDoubleArrayRegion(qB, 0, 4, b);
+  std::string pa = str(env, frameA), pb = str(env, frameB);
+  int n = os_register_pair(pa.c_str(), a, pb.c_str(), b, width, height, focalPx, windowDeg, out);
+  jdoubleArray r = env->NewDoubleArray(5);
+  double v[5] = {(double)n, out[0], out[1], out[2], out[3]};
+  env->SetDoubleArrayRegion(r, 0, 5, v);
+  return r;
+}
+
 JNIEXPORT jlong JNICALL JNI_FN(simOpen)(JNIEnv* env, jclass, jstring path, jint width, jint height,
                                         jdouble hfov, jdouble vignetting, jdouble noise,
                                         jint quality) {
