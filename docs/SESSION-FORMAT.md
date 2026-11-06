@@ -8,6 +8,7 @@ be re-stitched at any time and resumed by appending frames.
   session.json        what was captured, and how
   frames/0001.jpg     full-resolution frames, upright portrait
   frames/0002.jpg
+  frames/0001.jpg.feat  registration features, written by os_prepare_frame / os_stitch (a cache)
   pano.jpg            the stitched result (written by the app after os_stitch)
   preview.jpg         the fast preview stitch
   report.json         the last stitch report

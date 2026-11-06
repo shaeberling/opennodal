@@ -261,26 +261,19 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
           F.R_imu = worldFromCamera(S.frames[i].q);
           F.R = F.R_imu;
           const std::string path = dir + "/" + S.frames[i].file;
-          cv::Mat gray = loadScaled(path, fullSize, regScale, true);
-          if (gray.empty()) {
+          FrameFeatures ff;
+          if (!frameFeatures(path, fullSize, regScale, ff, o.reuse_alignment != 0)) {
             ++loadErrors;
             continue;
           }
           small[i] = loadScaled(path, fullSize, smallScale, false);
-          std::vector<cv::KeyPoint> kps;
-          cv::Mat desc;
-          thread_local std::unique_ptr<FeatureExtractor> local, sensitive;
-          if (!local) local = createSiftExtractor(1800);
-          local->detect(gray, kps, desc);
-          if (kps.size() < 400) {
-            // Low texture (sky, ceilings): look again for faint structure.
-            if (!sensitive) sensitive = createSiftExtractor(1800, 0.004);
-            sensitive->detect(gray, kps, desc);
+          if (small[i].empty()) {
+            ++loadErrors;
+            continue;
           }
-          F.desc = desc;
-          F.pts.reserve(kps.size());
-          for (const auto& kp : kps)
-            F.pts.emplace_back((kp.pt.x + 0.5) / regScale - 0.5, (kp.pt.y + 0.5) / regScale - 0.5);
+          F.desc = ff.desc;
+          F.pts.reserve(ff.pts.size());
+          for (const auto& pt : ff.pts) F.pts.emplace_back(pt.x, pt.y);
           int d = ++done;
           std::lock_guard<std::mutex> lk(progressMutex);
           if (progressFn && progressFn(0.30 * d / N, "register")) cancelled = true;

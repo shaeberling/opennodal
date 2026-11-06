@@ -105,6 +105,16 @@ int os_stitch(const char* session_dir, const char* output_path,
               const os_stitch_options* opts, os_progress_cb progress, void* user,
               char* report_json, int report_capacity);
 
+/**
+ * Prepares one captured frame for stitching while the capture goes on: detects
+ * its registration features and caches them next to the frame as
+ * <frame_path>.feat. width/height are the frame's upright size (session.json
+ * camera.image_width/height); opts may be NULL (defaults). os_stitch then reads
+ * the cache instead of detecting, so the preview appears sooner. Safe to call
+ * from a background thread. Returns OS_OK or OS_ERR_IO.
+ */
+int os_prepare_frame(const char* frame_path, int width, int height, const os_stitch_options* opts);
+
 /* ------------------------------------------------------------------------ */
 /* Simulated camera (desktop tests, emulator / simulator demo mode)          */
 /* ------------------------------------------------------------------------ */

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "cube.h"
+#include "features.h"
 #include "planner.h"
 #include "sim.h"
 #include "stitcher.h"
@@ -133,4 +134,18 @@ int os_equirect_to_cube(const char* equirect_path, int face_size, const char* ou
     if (!cv::imwrite(p, face, {cv::IMWRITE_JPEG_QUALITY, 88})) return OS_ERR_IO;
   }
   return OS_OK;
+}
+
+int os_prepare_frame(const char* frame_path, int width, int height, const os_stitch_options* opts) {
+  if (!frame_path || width <= 0 || height <= 0) return OS_ERR_ARGS;
+  os_stitch_options o;
+  if (opts) o = *opts; else os_default_stitch_options(&o);
+  const double maxRegPx = o.max_registration_pixels > 0 ? o.max_registration_pixels : 1200000;
+  const double regScale = std::min(1.0, std::sqrt(maxRegPx / ((double)width * height)));
+  FrameFeatures ff;
+  try {
+    return frameFeatures(frame_path, cv::Size(width, height), regScale, ff, true) ? OS_OK : OS_ERR_IO;
+  } catch (...) {
+    return OS_ERR_INTERNAL;
+  }
 }
