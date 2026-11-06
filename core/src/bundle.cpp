@@ -11,7 +11,7 @@ namespace {
 
 struct Layout {
   int nFrames = 0;
-  int iF = -1, iK1 = -1, iK2 = -1, iC = -1, iS = -1;
+  int iF = -1, iK1 = -1, iK2 = -1, iC = -1, iS = -1, iPP = -1;
   int n = 0;
 };
 
@@ -22,6 +22,7 @@ struct Problem {
   double f0;
   Layout L;
 
+  double cx0 = 0, cy0 = 0;  // principal point prior
   Problem(std::vector<RegFrame>& fr, std::vector<PairMatch>& pr, const BundleOptions& o, double f)
       : frames(fr), pairs(pr), opt(o), f0(f) {
     L.nFrames = (int)frames.size();
@@ -38,6 +39,10 @@ struct Problem {
     if (opt.refineFrameFocal) {
       L.iS = n;
       n += L.nFrames;
+    }
+    if (opt.refinePrincipalPoint) {
+      L.iPP = n;
+      n += 2;
     }
     L.n = n;
   }
@@ -65,6 +70,12 @@ struct Problem {
       Kb.f = K.f * sc[pm.j];
       // Perturbed copies for the numeric intrinsics Jacobian.
       Intrinsics Kaf = Ka, Kbf = Kb, Ka1 = Ka, Kb1 = Kb, Ka2 = Ka, Kb2 = Kb;
+      Intrinsics Kax = Ka, Kbx = Kb, Kay = Ka, Kby = Kb;
+      const double ppStep = 1e-3;  // pixels; principal point parameterised in units of f0/1000
+      Kax.cx += ppStep * f0 / 1000;
+      Kbx.cx += ppStep * f0 / 1000;
+      Kay.cy += ppStep * f0 / 1000;
+      Kby.cy += ppStep * f0 / 1000;
       Kaf.f *= 1 + eps;
       Kbf.f *= 1 + eps;
       Ka1.k1 += eps;
@@ -81,12 +92,12 @@ struct Problem {
         cost += cauchy(s2);
         if (!H) continue;
         double w = 1.0 / (1.0 + s2 / c2);
-        // Columns: dA(3) dB(3) [f k1 k2] [sA sB]
-        Eigen::Matrix<double, 3, 11> Jl = Eigen::Matrix<double, 3, 11>::Zero();
+        // Columns: dA(3) dB(3) [f k1 k2] [sA sB] [cx cy]
+        Eigen::Matrix<double, 3, 13> Jl = Eigen::Matrix<double, 3, 13>::Zero();
         Jl.block<3, 3>(0, 0) = -f0 * skew(wa);
         Jl.block<3, 3>(0, 3) = f0 * skew(wb);
         int nl = 6;
-        int cols[11] = {3 * pm.i, 3 * pm.i + 1, 3 * pm.i + 2, 3 * pm.j, 3 * pm.j + 1, 3 * pm.j + 2, -1, -1, -1, -1, -1};
+        int cols[13] = {3 * pm.i, 3 * pm.i + 1, 3 * pm.i + 2, 3 * pm.j, 3 * pm.j + 1, 3 * pm.j + 2, -1, -1, -1, -1, -1, -1, -1};
         Vec3 dfa = (Kaf.unproject(pa.x(), pa.y()) - ua) / eps;  // d ua / d(log f_a)
         Vec3 dfb = (Kbf.unproject(pb.x(), pb.y()) - ub) / eps;
         if (L.iF >= 0) {
@@ -107,6 +118,12 @@ struct Problem {
           cols[nl++] = L.iS + pm.i;
           Jl.col(nl) = -f0 * (B.R * dfb) / sc[pm.j];
           cols[nl++] = L.iS + pm.j;
+        }
+        if (L.iPP >= 0) {
+          Jl.col(nl) = f0 * (A.R * (Kax.unproject(pa.x(), pa.y()) - ua) - B.R * (Kbx.unproject(pb.x(), pb.y()) - ub)) / ppStep;
+          cols[nl++] = L.iPP;
+          Jl.col(nl) = f0 * (A.R * (Kay.unproject(pa.x(), pa.y()) - ua) - B.R * (Kby.unproject(pb.x(), pb.y()) - ub)) / ppStep;
+          cols[nl++] = L.iPP + 1;
         }
         for (int x = 0; x < nl; ++x) {
           (*g)(cols[x]) += w * Jl.col(x).dot(r);
@@ -165,6 +182,17 @@ struct Problem {
         }
       }
     }
+    if (L.iPP >= 0) {
+      const double pw = 1.0 / 20.0;  // sigma: 2 % of the focal length
+      double ex = (K.cx - cx0) / (f0 / 1000) * pw, ey = (K.cy - cy0) / (f0 / 1000) * pw;
+      cost += ex * ex + ey * ey;
+      if (H) {
+        (*H)(L.iPP, L.iPP) += pw * pw;
+        (*H)(L.iPP + 1, L.iPP + 1) += pw * pw;
+        (*g)(L.iPP) += pw * ex;
+        (*g)(L.iPP + 1) += pw * ey;
+      }
+    }
     // Keep distortion small unless the data asks for it.
     if (L.iK1 >= 0) {
       const double kw = 1.0 / 0.2;
@@ -187,6 +215,8 @@ BundleResult bundleAdjust(std::vector<RegFrame>& frames, std::vector<PairMatch>&
   BundleResult res;
   const double f0 = K.f;
   Problem P(frames, pairs, opt, f0);
+  P.cx0 = K.cx;
+  P.cy0 = K.cy;
   Mat3 C = Mat3::Identity();
   std::vector<double> sc(frames.size());
   for (size_t i = 0; i < frames.size(); ++i) sc[i] = frames[i].focalScale;
@@ -212,6 +242,10 @@ BundleResult bundleAdjust(std::vector<RegFrame>& frames, std::vector<PairMatch>&
     if (P.L.iK1 >= 0) {
       Kn.k1 = K.k1 + dx(P.L.iK1);
       Kn.k2 = K.k2 + dx(P.L.iK2);
+    }
+    if (P.L.iPP >= 0) {
+      Kn.cx = K.cx + dx(P.L.iPP) * f0 / 1000;
+      Kn.cy = K.cy + dx(P.L.iPP + 1) * f0 / 1000;
     }
     Mat3 Cn = C;
     if (P.L.iC >= 0) Cn = C * expSO3(dx.segment<3>(P.L.iC));

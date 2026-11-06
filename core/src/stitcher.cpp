@@ -339,6 +339,9 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     }
     bo.cauchyPx = 2.0 / regScale;
     bo.refineExtrinsic = useImu && pairs.size() >= 6;
+    // Debug knobs for experiments.
+    if (getenv("OS_NO_FRAME_FOCAL")) bo.refineFrameFocal = false;
+    bo.refinePrincipalPoint = pairs.size() >= 8 && !getenv("OS_NO_PP");
     BundleResult br = bundleAdjust(frames, pairs, K, bo);
     // Drop gross outliers and refine once more.
     {

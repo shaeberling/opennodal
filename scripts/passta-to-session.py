@@ -56,6 +56,7 @@ def main():
     ap.add_argument("--direction", type=float, default=1.0, help="+1 clockwise yaw, -1 counter-clockwise")
     ap.add_argument("--noise", type=float, default=1.0, help="IMU noise, degrees")
     ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--center-pp", action="store_true", help="ignore the calibration's principal point")
     a = ap.parse_args()
     random.seed(a.seed)
     imgs = sorted(glob.glob(os.path.join(a.src, "img*.bmp")) + glob.glob(os.path.join(a.src, "*.JPG")) +
@@ -89,7 +90,8 @@ def main():
                        "captured": "2015-01-01T12:00:%02dZ" % k})
     session = {"version": 1, "id": os.path.basename(a.out), "created": "2015-01-01T12:00:00Z",
                "device": {"platform": "passta", "make": "Canon", "model": os.path.basename(a.src), "simulated": False},
-               "camera": {"image_width": w, "image_height": h, "focal_px": fx, "cx": cx, "cy": cy},
+               "camera": {"image_width": w, "image_height": h, "focal_px": fx,
+                          **({} if a.center_pp else {"cx": cx, "cy": cy})},
                "exposure_lock": True, "frames": frames}
     json.dump(session, open(os.path.join(a.out, "session.json"), "w"), indent=1)
     print(f"{len(frames)} frames, {w}x{h}, f={fx:.1f}")

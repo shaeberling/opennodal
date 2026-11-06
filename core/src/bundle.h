@@ -15,6 +15,7 @@ struct BundleOptions {
   double cauchyPx = 2.0;        // full-resolution pixels
   bool refineFocal = true;
   bool refineDistortion = true;
+  bool refinePrincipalPoint = false;
   bool refineExtrinsic = true;  // shared camera-to-IMU rotation
   bool refineFrameFocal = true;  // per-frame focal scale (focus breathing)
   double frameFocalSigma = 0.01; // prior: 1 %

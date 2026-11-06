@@ -6,6 +6,8 @@
 #include <opencv2/imgproc.hpp>
 #include <string>
 
+#include <Eigen/Dense>
+
 #include "geometry.h"
 #include "session.h"
 #include "warp.h"
@@ -106,6 +108,47 @@ int cmdEval(int argc, char** argv) {
     cv::Mat srcSmall;
     cv::resize(src, srcSmall, {std::min(src.cols, 4096), std::min(src.cols, 4096) / 2}, 0, 0, cv::INTER_AREA);
     cv::Mat b = resampleSource(srcSmall, A, Wc, Hc);
+    // Refine the global alignment against the image itself: the rotations alone
+    // carry sub-pixel gauge offsets (e.g. from the principal point), and PSNR is
+    // about the stitch, not the gauge. Shifts along the horizon give yaw (mean
+    // dx) and tilt (dy varying as a sinusoid of longitude).
+    for (int iter = 0; iter < 2; ++iter) {
+      cv::Mat ga0, gb0;
+      cv::cvtColor(a, ga0, cv::COLOR_BGR2GRAY);
+      cv::cvtColor(b, gb0, cv::COLOR_BGR2GRAY);
+      ga0.convertTo(ga0, CV_32F);
+      gb0.convertTo(gb0, CV_32F);
+      const int P = 128, n = 16;
+      double sdx = 0, sw = 0;
+      Eigen::Matrix2d M2 = Eigen::Matrix2d::Zero();
+      Eigen::Vector2d v2 = Eigen::Vector2d::Zero();
+      for (int k = 0; k < n; ++k) {
+        int cx = (int)((k + 0.5) * Wc / n);
+        if (cx - P / 2 < 0 || cx + P / 2 > Wc) continue;
+        cv::Rect r(cx - P / 2, Hc / 2 - P / 2, P, P);
+        if (cv::countNonZero(m(r)) < P * P) continue;
+        double resp;
+        cv::Point2d sh = cv::phaseCorrelate(gb0(r), ga0(r), cv::noArray(), &resp);
+        if (resp < 0.3) continue;
+        double lon = (cx + 0.5) / Wc * 2 * kPi - kPi;
+        sdx += sh.x * resp;
+        sw += resp;
+        Eigen::Vector2d basis(std::sin(lon), std::cos(lon));
+        M2 += resp * basis * basis.transpose();
+        v2 += resp * basis * sh.y;
+      }
+      if (sw <= 0) break;
+      double yawPx = sdx / sw;
+      Eigen::Vector2d tilt = M2.determinant() > 1e-9 ? Eigen::Vector2d(M2.inverse() * v2) : Eigen::Vector2d(0, 0);
+      double radPerPx = 2 * kPi / Wc;
+      // Positive dx means the stitch sits right of the source: rotate the source with it.
+      Mat3 corr = Eigen::AngleAxisd(-yawPx * radPerPx, Vec3::UnitZ()).toRotationMatrix() *
+                  Eigen::AngleAxisd(tilt(0) * radPerPx, Vec3::UnitY()).toRotationMatrix() *
+                  Eigen::AngleAxisd(-tilt(1) * radPerPx, Vec3::UnitX()).toRotationMatrix();
+      A = corr * A;
+      b = resampleSource(srcSmall, A, Wc, Hc);
+      res["alignment_refine_px"] = {yawPx, tilt(0), tilt(1)};
+    }
     int band = (int)(Hc * 15.0 / 180.0);
     m.rowRange(0, band).setTo(0);
     m.rowRange(Hc - band, Hc).setTo(0);
