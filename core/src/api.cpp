@@ -3,6 +3,7 @@
 
 #include <cstring>
 #include <opencv2/imgcodecs.hpp>
+#include <opencv2/core/utility.hpp>
 #include <opencv2/imgproc.hpp>
 #include <algorithm>
 #include <cmath>
@@ -10,7 +11,7 @@
 #include <vector>
 
 #include "cube.h"
-#include "features.h"
+#include "feature_extractor.h"
 #include "planner.h"
 #include "sim.h"
 #include "stitcher.h"
@@ -143,9 +144,14 @@ int os_prepare_frame(const char* frame_path, int width, int height, const os_sti
   const double maxRegPx = o.max_registration_pixels > 0 ? o.max_registration_pixels : 1200000;
   const double regScale = std::min(1.0, std::sqrt(maxRegPx / ((double)width * height)));
   FrameFeatures ff;
+  const int prevThreads = cv::getNumThreads();
+  if (o.num_threads > 0) cv::setNumThreads(o.num_threads);
+  int rc;
   try {
-    return frameFeatures(frame_path, cv::Size(width, height), regScale, ff, true) ? OS_OK : OS_ERR_IO;
+    rc = frameFeatures(frame_path, cv::Size(width, height), regScale, ff, true) ? OS_OK : OS_ERR_IO;
   } catch (...) {
-    return OS_ERR_INTERNAL;
+    rc = OS_ERR_INTERNAL;
   }
+  if (o.num_threads > 0) cv::setNumThreads(prevThreads);
+  return rc;
 }

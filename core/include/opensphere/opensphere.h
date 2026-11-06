@@ -87,7 +87,8 @@ void os_default_stitch_options(os_stitch_options* opts);
  * Progress callback: fraction in [0, 1] over the whole stitch and a short
  * stage name ("register", "align", "photometric", "seams", "blend", "write").
  * Return non-zero to cancel; os_stitch then returns OS_ERR_CANCELLED.
- * Called on the stitching thread.
+ * Called from the stitching thread or from the core's worker threads (one call
+ * at a time, never concurrently): a JNI binding must attach the calling thread.
  */
 typedef int (*os_progress_cb)(void* user, double fraction, const char* stage);
 
@@ -111,7 +112,8 @@ int os_stitch(const char* session_dir, const char* output_path,
  * <frame_path>.feat. width/height are the frame's upright size (session.json
  * camera.image_width/height); opts may be NULL (defaults). os_stitch then reads
  * the cache instead of detecting, so the preview appears sooner. Safe to call
- * from a background thread. Returns OS_OK or OS_ERR_IO.
+ * from a background thread. opts->num_threads > 0 caps the threads it uses
+ * (the setting is process-wide while the call runs). Returns OS_OK or OS_ERR_IO.
  */
 int os_prepare_frame(const char* frame_path, int width, int height, const os_stitch_options* opts);
 

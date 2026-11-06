@@ -53,7 +53,7 @@ add_library(opensphere_core STATIC
   src/bundle.cpp
   src/color.cpp
   src/cube.cpp
-  src/features.cpp
+  src/feature_extractor.cpp
   src/matching.cpp
   src/memory.cpp
   src/metadata.cpp

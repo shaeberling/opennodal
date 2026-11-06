@@ -19,7 +19,7 @@
 #include "blend.h"
 #include "bundle.h"
 #include "color.h"
-#include "features.h"
+#include "feature_extractor.h"
 #include "matching.h"
 #include "memory.h"
 #include "metadata.h"
@@ -213,6 +213,26 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     if (!loadSession(dir, S, err)) return fail(OS_ERR_SESSION, err);
     const int N = (int)S.frames.size();
     if (N < 2) return fail(OS_ERR_TOO_FEW_FRAMES, "need at least 2 frames");
+    // The session's size comes from the camera format; trust the first frame
+    // instead. A uniform scale difference just rescales the intrinsics; a
+    // different shape means the frames are not what session.json describes.
+    {
+      cv::Mat first = cv::imread(dir + "/" + S.frames[0].file, cv::IMREAD_GRAYSCALE);
+      if (first.empty()) return fail(OS_ERR_IO, "could not read " + S.frames[0].file);
+      if (first.cols != S.width || first.rows != S.height) {
+        double sx = (double)first.cols / S.width, sy = (double)first.rows / S.height;
+        if (std::abs(sx / sy - 1) > 0.01)
+          return fail(OS_ERR_SESSION, S.frames[0].file + " is " + std::to_string(first.cols) + "x" +
+                                          std::to_string(first.rows) + " (upright) but session.json says " +
+                                          std::to_string(S.width) + "x" + std::to_string(S.height));
+        if (S.cx >= 0) S.cx = (S.cx + 0.5) * sx - 0.5;
+        if (S.cy >= 0) S.cy = (S.cy + 0.5) * sy - 0.5;
+        S.focal_px *= std::sqrt(sx * sy);
+        rep["size_corrected"] = {{"session", {S.width, S.height}}, {"frames", {first.cols, first.rows}}};
+        S.width = first.cols;
+        S.height = first.rows;
+      }
+    }
     const cv::Size fullSize(S.width, S.height);
     const bool useImu = o.use_imu_prior != 0;
     const bool preview = o.preview != 0;

@@ -56,7 +56,12 @@ std::string buildGPanoXmp(const PanoMetadata& m) {
   itag("FullPanoHeightPixels", m.fullHeight);
   itag("CroppedAreaLeftPixels", m.croppedLeft);
   itag("CroppedAreaTopPixels", m.croppedTop);
-  if (m.hasHeading) dtag("PoseHeadingDegrees", std::fmod(std::fmod(m.poseHeadingDeg, 360.0) + 360.0, 360.0));
+  if (m.hasHeading) {
+    // Normalise after rounding to the written precision, so -0.02 becomes 0.0, not 360.0.
+    double h = std::round(std::fmod(std::fmod(m.poseHeadingDeg, 360.0) + 360.0, 360.0) * 10) / 10;
+    if (h >= 360.0) h -= 360.0;
+    dtag("PoseHeadingDegrees", h);
+  }
   dtag("PosePitchDegrees", 0.0);
   dtag("PoseRollDegrees", 0.0);
   if (m.sourcePhotos > 0) itag("SourcePhotosCount", m.sourcePhotos);

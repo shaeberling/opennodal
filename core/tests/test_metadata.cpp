@@ -50,6 +50,15 @@ TEST(jpeg_metadata_insertion_keeps_image_decodable) {
   CHECK(bytes.find("Exif") != std::string::npos);
 }
 
+TEST(heading_just_below_zero_is_written_as_zero) {
+  PanoMetadata m;
+  m.hasHeading = true;
+  m.poseHeadingDeg = -0.02;
+  CHECK(buildGPanoXmp(m).find("<GPano:PoseHeadingDegrees>0.0</GPano:PoseHeadingDegrees>") != std::string::npos);
+  m.poseHeadingDeg = 359.96;
+  CHECK(buildGPanoXmp(m).find("<GPano:PoseHeadingDegrees>0.0</GPano:PoseHeadingDegrees>") != std::string::npos);
+}
+
 TEST(iso_to_exif_date) {
   CHECK(isoToExifDate("2026-11-05T23:50:04Z") == "2026:11:05 23:50:04");
   CHECK(isoToExifDate("garbage").empty());
