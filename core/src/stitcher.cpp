@@ -101,6 +101,83 @@ std::string nowIso() {
   return buf;
 }
 
+// ---------------------------------------------------------------- alignment cache
+
+json alignmentKey(const Session& S, const os_stitch_options& o) {
+  json frames = json::array();
+  for (const auto& f : S.frames) frames.push_back({f.file, f.q.w(), f.q.x(), f.q.y(), f.q.z()});
+  return {{"version", 1}, {"width", S.width}, {"height", S.height}, {"focal_px", S.focal_px},
+          {"cx", S.cx}, {"cy", S.cy}, {"imu", o.use_imu_prior != 0}, {"photometric", o.photometric != 0},
+          {"recenter_yaw", o.recenter_yaw != 0}, {"frames", frames}};
+}
+
+static json mat3Json(const Mat3& R) {
+  json a = json::array();
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 3; ++c) a.push_back(R(r, c));
+  return a;
+}
+static Mat3 mat3From(const json& a) {
+  Mat3 R;
+  for (int r = 0; r < 3; ++r)
+    for (int c = 0; c < 3; ++c) R(r, c) = a.at(3 * r + c).get<double>();
+  return R;
+}
+
+void saveAlignment(const std::string& dir, const json& key, const std::vector<RegFrame>& frames, const Intrinsics& K,
+                   const std::vector<std::array<double, 3>>& corr, const double vig[3], const std::vector<bool>& include,
+                   const Mat3& worldFromImu, const json& rep) {
+  json fr = json::array();
+  for (size_t i = 0; i < frames.size(); ++i)
+    fr.push_back({{"R", mat3Json(frames[i].R)}, {"focal_scale", frames[i].focalScale},
+                  {"corr", {corr[i][0], corr[i][1], corr[i][2]}}, {"include", (bool)include[i]}});
+  json j = {{"key", key},
+            {"K", {K.f, K.cx, K.cy, K.k1, K.k2}},
+            {"vig", {vig[0], vig[1], vig[2]}},
+            {"world_from_imu", mat3Json(worldFromImu)},
+            {"frames", fr},
+            {"report", rep}};
+  std::string tmp = dir + "/alignment.json.tmp";
+  {
+    std::ofstream f(tmp);
+    if (!f) return;
+    f << j.dump();
+  }
+  std::rename(tmp.c_str(), (dir + "/alignment.json").c_str());
+}
+
+bool loadAlignment(const std::string& dir, const json& key, std::vector<RegFrame>& frames, Intrinsics& K,
+                   std::vector<std::array<double, 3>>& corr, double vig[3], std::vector<bool>& include,
+                   Mat3& worldFromImu, json& rep) {
+  std::ifstream f(dir + "/alignment.json");
+  if (!f) return false;
+  try {
+    json j = json::parse(f);
+    if (j.at("key") != key) return false;
+    const json& fr = j.at("frames");
+    if (fr.size() != frames.size()) return false;
+    const json& k = j.at("K");
+    K.f = k[0];
+    K.cx = k[1];
+    K.cy = k[2];
+    K.k1 = k[3];
+    K.k2 = k[4];
+    for (int c = 0; c < 3; ++c) vig[c] = j["vig"][c];
+    worldFromImu = mat3From(j.at("world_from_imu"));
+    for (size_t i = 0; i < frames.size(); ++i) {
+      frames[i].R = mat3From(fr[i].at("R"));
+      frames[i].focalScale = fr[i].at("focal_scale");
+      for (int c = 0; c < 3; ++c) corr[i][c] = fr[i]["corr"][c];
+      include[i] = fr[i].at("include");
+    }
+    for (auto& [name, v] : j.at("report").items())
+      if (name != "ok" && name != "error") rep[name] = v;
+    return true;
+  } catch (...) {
+    return false;
+  }
+}
+
 }  // namespace
 
 int stitchSession(const std::string& dir, const std::string& outputPath, const os_stitch_options& o,
@@ -145,383 +222,416 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     K.cx = S.cx >= 0 ? S.cx : (S.width - 1) / 2.0;
     K.cy = S.cy >= 0 ? S.cy : (S.height - 1) / 2.0;
 
-    // ---------------------------------------------------------------- register
-    progress(0.0, "register");
-    const double maxRegPx = o.max_registration_pixels > 0 ? o.max_registration_pixels : 1200000;
-    const double regScale = std::min(1.0, std::sqrt(maxRegPx / ((double)S.width * S.height)));
     // Small colour copies for the photometric and seam stages (~0.3 MP).
     const double smallScale = std::min(1.0, std::sqrt(300000.0 / ((double)S.width * S.height)));
     std::vector<RegFrame> frames(N);
     std::vector<cv::Mat> small(N);
-    std::atomic<int> done{0}, loadErrors{0};
-    std::atomic<bool> cancelled{false};
-    std::mutex progressMutex;
-    // SIFT upsamples its input 2x internally (~300 MB at 1.2 MP), so only a
-    // couple of frames are registered at once; each still uses several threads.
-    const int regParallel = std::max(1, std::min(2, cv::getNumThreads()));
-    cv::parallel_for_(cv::Range(0, N), [&](const cv::Range& r) {
-      for (int i = r.start; i < r.end; ++i) {
-        if (cancelled) return;
-        RegFrame& F = frames[i];
-        F.index = i;
-        F.fullSize = fullSize;
-        F.R_imu = worldFromCamera(S.frames[i].q);
-        F.R = F.R_imu;
-        const std::string path = dir + "/" + S.frames[i].file;
-        cv::Mat gray = loadScaled(path, fullSize, regScale, true);
-        if (gray.empty()) {
-          ++loadErrors;
-          continue;
-        }
-        small[i] = loadScaled(path, fullSize, smallScale, false);
-        std::vector<cv::KeyPoint> kps;
-        cv::Mat desc;
-        thread_local std::unique_ptr<FeatureExtractor> local, sensitive;
-        if (!local) local = createSiftExtractor(preview ? 1000 : 1800);
-        local->detect(gray, kps, desc);
-        if (kps.size() < 400) {
-          // Low texture (sky, ceilings): look again for faint structure.
-          if (!sensitive) sensitive = createSiftExtractor(preview ? 1000 : 1800, 0.004);
-          sensitive->detect(gray, kps, desc);
-        }
-        F.desc = desc;
-        F.pts.reserve(kps.size());
-        for (const auto& kp : kps)
-          F.pts.emplace_back((kp.pt.x + 0.5) / regScale - 0.5, (kp.pt.y + 0.5) / regScale - 0.5);
-        int d = ++done;
-        std::lock_guard<std::mutex> lk(progressMutex);
-        if (progressFn && progressFn(0.30 * d / N, "register")) cancelled = true;
-      }
-    }, regParallel);
-    if (cancelled) throw Cancelled();
-    progress(0.30, "register");
-    if (loadErrors > 0) return fail(OS_ERR_IO, "could not read " + std::to_string(loadErrors.load()) + " frame(s)");
-    lap("register");
+    std::vector<bool> include(N, true);
+    std::vector<std::array<double, 3>> corr(N, {1.0, 1.0, 1.0});
+    double vig[3] = {0, 0, 0};
+    Mat3 worldFromImu = Mat3::Identity();
+    for (int i = 0; i < N; ++i) {
+      frames[i].index = i;
+      frames[i].fullSize = fullSize;
+      frames[i].R_imu = worldFromCamera(S.frames[i].q);
+      frames[i].R = frames[i].R_imu;
+    }
 
-    // ---------------------------------------------------------------- match
-    auto updateRays = [&](const Intrinsics& Kc) {
-      for (auto& F : frames) {
-        F.rays.resize(F.pts.size());
-        for (size_t k = 0; k < F.pts.size(); ++k) F.rays[k] = Kc.unproject(F.pts[k].x(), F.pts[k].y());
-      }
-    };
-    updateRays(K);
-    std::vector<std::pair<int, int>> candidates;
-    for (int i = 0; i < N; ++i)
-      for (int j = i + 1; j < N; ++j) {
-        if (!useImu) {
-          candidates.push_back({i, j});
-          continue;
-        }
-        Mat3 Rji = frames[j].R_imu.transpose() * frames[i].R_imu;
-        double ov = std::max(predictedOverlap(K, fullSize, Rji), predictedOverlap(K, fullSize, Rji.transpose()));
-        if (ov > 0.10) candidates.push_back({i, j});
-      }
-    const double fReg = K.f * regScale;
-    const double thr = 2.5 / fReg;  // ~2.5 px at registration scale
-    const double window = deg2rad(8.0);
-    std::vector<PairMatch> pairs;
-    std::mutex pairsMutex;
-    std::atomic<int> pdone{0};
-    cv::parallel_for_(cv::Range(0, (int)candidates.size()), [&](const cv::Range& r) {
-      for (int c = r.start; c < r.end; ++c) {
-        auto [i, j] = candidates[c];
-        const RegFrame& A = frames[i];
-        const RegFrame& B = frames[j];
-        PairMatch pm;
-        pm.i = i;
-        pm.j = j;
-        RotationRansacResult rr;
-        std::vector<std::pair<int, int>> m;
-        Mat3 Rimu = B.R_imu.transpose() * A.R_imu;
-        auto solve = [&](const std::vector<std::pair<int, int>>& mm) {
-          std::vector<Vec3> a(mm.size()), b(mm.size());
-          for (size_t k = 0; k < mm.size(); ++k) {
-            a[k] = A.rays[mm[k].first];
-            b[k] = B.rays[mm[k].second];
+    // Registration through photometric calibration depend only on the frames,
+    // so a second stitch of the same session (full resolution after the
+    // preview) reuses what the first one found.
+    const json alignKey = alignmentKey(S, o);
+    auto align = [&]() -> int {
+      // ---------------------------------------------------------------- register
+      progress(0.0, "register");
+      const double maxRegPx = o.max_registration_pixels > 0 ? o.max_registration_pixels : 1200000;
+      const double regScale = std::min(1.0, std::sqrt(maxRegPx / ((double)S.width * S.height)));
+      std::atomic<int> done{0}, loadErrors{0};
+      std::atomic<bool> cancelled{false};
+      std::mutex progressMutex;
+      // SIFT upsamples its input 2x internally (~300 MB at 1.2 MP), so only a
+      // couple of frames are registered at once; each still uses several threads.
+      const int regParallel = std::max(1, std::min(2, cv::getNumThreads()));
+      cv::parallel_for_(cv::Range(0, N), [&](const cv::Range& r) {
+        for (int i = r.start; i < r.end; ++i) {
+          if (cancelled) return;
+          RegFrame& F = frames[i];
+          F.index = i;
+          F.fullSize = fullSize;
+          F.R_imu = worldFromCamera(S.frames[i].q);
+          F.R = F.R_imu;
+          const std::string path = dir + "/" + S.frames[i].file;
+          cv::Mat gray = loadScaled(path, fullSize, regScale, true);
+          if (gray.empty()) {
+            ++loadErrors;
+            continue;
           }
-          return ransacRotation(a, b, thr, 0.999, 1000, 1234 + c);
-        };
-        if (useImu) {
-          m = matchGuided(A, B, Rimu, K, window, 0.85);
-          if (m.size() >= 8) rr = solve(m);
-        }
-        bool good = rr.inliers.size() >= 20 && rr.inliers.size() > 8 + 0.3 * m.size();
-        if (!good && useImu && m.size() >= 20) {
-          // Parallax (the lens moved between shots) spreads the inliers: retry looser,
-          // and let bundle adjustment's robust loss find the best compromise.
-          std::vector<Vec3> a(m.size()), b(m.size());
-          for (size_t k = 0; k < m.size(); ++k) {
-            a[k] = A.rays[m[k].first];
-            b[k] = B.rays[m[k].second];
+          small[i] = loadScaled(path, fullSize, smallScale, false);
+          std::vector<cv::KeyPoint> kps;
+          cv::Mat desc;
+          thread_local std::unique_ptr<FeatureExtractor> local, sensitive;
+          if (!local) local = createSiftExtractor(1800);
+          local->detect(gray, kps, desc);
+          if (kps.size() < 400) {
+            // Low texture (sky, ceilings): look again for faint structure.
+            if (!sensitive) sensitive = createSiftExtractor(1800, 0.004);
+            sensitive->detect(gray, kps, desc);
           }
-          auto loose = ransacRotation(a, b, thr * 3, 0.999, 1000, 4321 + c);
-          if (loose.inliers.size() >= 20 && loose.inliers.size() > 8 + 0.3 * m.size() &&
-              angleBetween(loose.R, Rimu) < deg2rad(10)) {
-            rr = loose;
-            good = true;
-          }
+          F.desc = desc;
+          F.pts.reserve(kps.size());
+          for (const auto& kp : kps)
+            F.pts.emplace_back((kp.pt.x + 0.5) / regScale - 0.5, (kp.pt.y + 0.5) / regScale - 0.5);
+          int d = ++done;
+          std::lock_guard<std::mutex> lk(progressMutex);
+          if (progressFn && progressFn(0.30 * d / N, "register")) cancelled = true;
         }
-        if (!good) {
-          auto mg = matchGlobal(A, B, 0.8);
-          if (mg.size() >= 8) {
-            auto rg = solve(mg);
-            bool g2 = rg.inliers.size() >= 20 && rg.inliers.size() > 8 + 0.3 * mg.size();
-            // With an IMU, an unguided solution far from it is a repetitive-texture trap.
-            if (g2 && useImu && angleBetween(rg.R, Rimu) > deg2rad(15)) g2 = false;
-            if (g2) {
-              m = mg;
-              rr = rg;
+      }, regParallel);
+      if (cancelled) throw Cancelled();
+      progress(0.30, "register");
+      if (loadErrors > 0) return fail(OS_ERR_IO, "could not read " + std::to_string(loadErrors.load()) + " frame(s)");
+      lap("register");
+
+      // ---------------------------------------------------------------- match
+      auto updateRays = [&](const Intrinsics& Kc) {
+        for (auto& F : frames) {
+          F.rays.resize(F.pts.size());
+          for (size_t k = 0; k < F.pts.size(); ++k) F.rays[k] = Kc.unproject(F.pts[k].x(), F.pts[k].y());
+        }
+      };
+      updateRays(K);
+      std::vector<std::pair<int, int>> candidates;
+      for (int i = 0; i < N; ++i)
+        for (int j = i + 1; j < N; ++j) {
+          if (!useImu) {
+            candidates.push_back({i, j});
+            continue;
+          }
+          Mat3 Rji = frames[j].R_imu.transpose() * frames[i].R_imu;
+          double ov = std::max(predictedOverlap(K, fullSize, Rji), predictedOverlap(K, fullSize, Rji.transpose()));
+          if (ov > 0.10) candidates.push_back({i, j});
+        }
+      const double fReg = K.f * regScale;
+      const double thr = 2.5 / fReg;  // ~2.5 px at registration scale
+      const double window = deg2rad(8.0);
+      std::vector<PairMatch> pairs;
+      std::mutex pairsMutex;
+      std::atomic<int> pdone{0};
+      cv::parallel_for_(cv::Range(0, (int)candidates.size()), [&](const cv::Range& r) {
+        for (int c = r.start; c < r.end; ++c) {
+          auto [i, j] = candidates[c];
+          const RegFrame& A = frames[i];
+          const RegFrame& B = frames[j];
+          PairMatch pm;
+          pm.i = i;
+          pm.j = j;
+          RotationRansacResult rr;
+          std::vector<std::pair<int, int>> m;
+          Mat3 Rimu = B.R_imu.transpose() * A.R_imu;
+          auto solve = [&](const std::vector<std::pair<int, int>>& mm) {
+            std::vector<Vec3> a(mm.size()), b(mm.size());
+            for (size_t k = 0; k < mm.size(); ++k) {
+              a[k] = A.rays[mm[k].first];
+              b[k] = B.rays[mm[k].second];
+            }
+            return ransacRotation(a, b, thr, 0.999, 1000, 1234 + c);
+          };
+          if (useImu) {
+            m = matchGuided(A, B, Rimu, K, window, 0.85);
+            if (m.size() >= 8) rr = solve(m);
+          }
+          bool good = rr.inliers.size() >= 20 && rr.inliers.size() > 8 + 0.3 * m.size();
+          if (!good && useImu && m.size() >= 20) {
+            // Parallax (the lens moved between shots) spreads the inliers: retry looser,
+            // and let bundle adjustment's robust loss find the best compromise.
+            std::vector<Vec3> a(m.size()), b(m.size());
+            for (size_t k = 0; k < m.size(); ++k) {
+              a[k] = A.rays[m[k].first];
+              b[k] = B.rays[m[k].second];
+            }
+            auto loose = ransacRotation(a, b, thr * 3, 0.999, 1000, 4321 + c);
+            if (loose.inliers.size() >= 20 && loose.inliers.size() > 8 + 0.3 * m.size() &&
+                angleBetween(loose.R, Rimu) < deg2rad(10)) {
+              rr = loose;
               good = true;
-              pm.guided = false;
             }
           }
+          if (!good) {
+            auto mg = matchGlobal(A, B, 0.8);
+            if (mg.size() >= 8) {
+              auto rg = solve(mg);
+              bool g2 = rg.inliers.size() >= 20 && rg.inliers.size() > 8 + 0.3 * mg.size();
+              // With an IMU, an unguided solution far from it is a repetitive-texture trap.
+              if (g2 && useImu && angleBetween(rg.R, Rimu) > deg2rad(15)) g2 = false;
+              if (g2) {
+                m = mg;
+                rr = rg;
+                good = true;
+                pm.guided = false;
+              }
+            }
+          }
+          if (good) {
+            pm.R_ji = rr.R;
+            pm.candidates = (int)m.size();
+            for (int k : rr.inliers) pm.inliers.push_back(m[k]);
+            std::lock_guard<std::mutex> lk(pairsMutex);
+            pairs.push_back(std::move(pm));
+          }
+          ++pdone;
         }
-        if (good) {
-          pm.R_ji = rr.R;
-          pm.candidates = (int)m.size();
-          for (int k : rr.inliers) pm.inliers.push_back(m[k]);
-          std::lock_guard<std::mutex> lk(pairsMutex);
-          pairs.push_back(std::move(pm));
+      });
+      std::sort(pairs.begin(), pairs.end(), [](auto& a, auto& b) { return a.i != b.i ? a.i < b.i : a.j < b.j; });
+      progress(0.42, "match");
+      for (auto& pm : pairs) frames[pm.i].matched = frames[pm.j].matched = true;
+      lap("match");
+
+      // ---------------------------------------------------------------- align
+      if (!useImu) {
+        // Initialise by a maximum spanning tree over inlier counts.
+        std::vector<int> parent(N, -1);
+        std::vector<bool> in(N, false);
+        std::vector<std::vector<const PairMatch*>> adj(N);
+        for (auto& pm : pairs) {
+          adj[pm.i].push_back(&pm);
+          adj[pm.j].push_back(&pm);
         }
-        ++pdone;
-      }
-    });
-    std::sort(pairs.begin(), pairs.end(), [](auto& a, auto& b) { return a.i != b.i ? a.i < b.i : a.j < b.j; });
-    progress(0.42, "match");
-    for (auto& pm : pairs) frames[pm.i].matched = frames[pm.j].matched = true;
-    lap("match");
-
-    // ---------------------------------------------------------------- align
-    if (!useImu) {
-      // Initialise by a maximum spanning tree over inlier counts.
-      std::vector<int> parent(N, -1);
-      std::vector<bool> in(N, false);
-      std::vector<std::vector<const PairMatch*>> adj(N);
-      for (auto& pm : pairs) {
-        adj[pm.i].push_back(&pm);
-        adj[pm.j].push_back(&pm);
-      }
-      int root = 0;
-      for (int i = 0; i < N; ++i)
-        if (adj[i].size() > adj[root].size()) root = i;
-      in[root] = true;
-      frames[root].R = Mat3::Identity();
-      for (int added = 1; added < N; ++added) {
-        const PairMatch* best = nullptr;
-        for (auto& pm : pairs)
-          if (in[pm.i] != in[pm.j] && (!best || pm.inliers.size() > best->inliers.size())) best = &pm;
-        if (!best) break;
-        if (in[best->i]) {
-          // R_j = R_i * R_ji^T  (R_ji = R_j^T R_i)
-          frames[best->j].R = frames[best->i].R * best->R_ji.transpose();
-          in[best->j] = true;
-        } else {
-          frames[best->i].R = frames[best->j].R * best->R_ji;
-          in[best->i] = true;
-        }
-      }
-      int connected = (int)std::count(in.begin(), in.end(), true);
-      if (connected < 2) return fail(OS_ERR_INTERNAL, "no overlapping frames could be matched");
-      // Frames not connected keep identity; drop them from the output below.
-      for (int i = 0; i < N; ++i) frames[i].matched = in[i] && frames[i].matched;
-    }
-    BundleOptions bo;
-    bo.useImuPrior = useImu;
-    if (useImu) {
-      // Capture order: by timestamp when recorded, else as listed.
-      std::vector<int> order(N);
-      std::iota(order.begin(), order.end(), 0);
-      bool haveTime = true;
-      for (auto& f : S.frames) haveTime &= f.t_ns != 0;
-      if (haveTime)
-        std::stable_sort(order.begin(), order.end(),
-                         [&](int a, int b) { return S.frames[a].t_ns < S.frames[b].t_ns; });
-      for (int k = 0; k + 1 < N; ++k) bo.sequence.push_back({order[k], order[k + 1]});
-    }
-    bo.cauchyPx = 2.0 / regScale;
-    bo.refineExtrinsic = useImu && pairs.size() >= 6;
-    // Debug knobs for experiments.
-    if (getenv("OS_NO_FRAME_FOCAL")) bo.refineFrameFocal = false;
-    bo.refinePrincipalPoint = pairs.size() >= 8 && !getenv("OS_NO_PP");
-    BundleResult br = bundleAdjust(frames, pairs, K, bo);
-    // Drop gross outliers and refine once more.
-    {
-      const double cut = 4.0 * bo.cauchyPx / K.f;
-      size_t removed = 0;
-      for (auto& pm : pairs) {
-        auto& v = pm.inliers;
-        size_t before = v.size();
-        v.erase(std::remove_if(v.begin(), v.end(),
-                               [&](const std::pair<int, int>& m) {
-                                 Intrinsics Ka = K, Kb = K;
-                                 Ka.f *= frames[pm.i].focalScale;
-                                 Kb.f *= frames[pm.j].focalScale;
-                                 Vec3 wa = frames[pm.i].R * Ka.unproject(frames[pm.i].pts[m.first].x(),
-                                                                         frames[pm.i].pts[m.first].y());
-                                 Vec3 wb = frames[pm.j].R * Kb.unproject(frames[pm.j].pts[m.second].x(),
-                                                                         frames[pm.j].pts[m.second].y());
-                                 return (wa - wb).norm() > cut;
-                               }),
-                v.end());
-        removed += before - v.size();
-      }
-      if (removed > 0) br = bundleAdjust(frames, pairs, K, bo);
-    }
-    progress(0.48, "align");
-    lap("align");
-
-    // ---------------------------------------------------------------- level and orient
-    Mat3 G = Mat3::Identity();
-    if (useImu) {
-      Vec3 down = Vec3::Zero();
-      for (int i = 0; i < N; ++i) {
-        Mat3 Rimu = frames[i].R_imu * br.extrinsic;
-        down += frames[i].R * (Rimu.transpose() * Vec3(0, 0, -1));
-      }
-      G = rotationTaking(down, Vec3(0, 0, -1));
-    } else {
-      // Brown-Lowe wave correction: "up" is perpendicular to the cameras' x axes.
-      Mat3 C = Mat3::Zero();
-      Vec3 ysum = Vec3::Zero();
-      for (int i = 0; i < N; ++i) {
-        if (!frames[i].matched) continue;
-        C += frames[i].R.col(0) * frames[i].R.col(0).transpose();
-        ysum += frames[i].R.col(1);
-      }
-      Eigen::SelfAdjointEigenSolver<Mat3> es(C);
-      Vec3 up = es.eigenvectors().col(0);
-      if (up.dot(-ysum) < 0) up = -up;
-      G = rotationTaking(up, Vec3(0, 0, 1));
-    }
-    for (auto& F : frames) F.R = G * F.R;
-    int ref = -1;
-    for (int i = 0; i < N && ref < 0; ++i) {
-      double yaw, pitch;
-      yawPitchFromDir(frames[i].R.col(2), yaw, pitch);
-      if (std::abs(pitch) < deg2rad(20) && (frames[i].matched || useImu)) ref = i;
-    }
-    if (ref < 0) ref = 0;
-    Mat3 Gyaw = Mat3::Identity();
-    if (o.recenter_yaw) {
-      double yaw, pitch;
-      yawPitchFromDir(frames[ref].R.col(2), yaw, pitch);
-      Gyaw = Eigen::AngleAxisd(yaw, Vec3::UnitZ()).toRotationMatrix();
-      for (auto& F : frames) F.R = Gyaw * F.R;
-    }
-    const Mat3 worldFromImu = Gyaw * G;  // output world from IMU world (when the IMU was used)
-
-    // ---------------------------------------------------------------- quality
-    std::vector<double> rmsPxReg(N);
-    for (int i = 0; i < N; ++i) rmsPxReg[i] = br.frameRmsRad[i] * K.f * regScale;
-    std::vector<double> sorted;
-    for (int i = 0; i < N; ++i)
-      if (br.frameMatches[i] > 0) sorted.push_back(rmsPxReg[i]);
-    std::sort(sorted.begin(), sorted.end());
-    double med = sorted.empty() ? 0 : sorted[sorted.size() / 2];
-    json jframes = json::array();
-    std::vector<bool> include(N);
-    for (int i = 0; i < N; ++i) include[i] = useImu || frames[i].matched;
-    for (int i = 0; i < N; ++i) {
-      std::string reason;
-      if (br.frameMatches[i] == 0) reason = useImu ? "unmatched" : "dropped";
-      else if (rmsPxReg[i] > 2.5 || (rmsPxReg[i] > 1.5 && rmsPxReg[i] > 3 * med)) reason = "parallax";
-      json jf = {{"index", i}, {"target", S.frames[i].target}, {"matches", br.frameMatches[i]},
-                 {"focal_scale", frames[i].focalScale},
-                 {"rms_deg", rad2deg(br.frameRmsRad[i])}, {"rms_px", rmsPxReg[i] / regScale},
-                 {"flagged", !reason.empty()}, {"reason", reason}};
-      Quat qo = worldFromDevice(frames[i].R);
-      jf["q"] = {qo.w(), qo.x(), qo.y(), qo.z()};
-      jframes.push_back(jf);
-    }
-    // Rotation error against ground truth (synthetic sessions), modulo one global rotation.
-    {
-      bool all = true;
-      for (auto& f : S.frames) all &= f.has_gt;
-      if (all) {
-        // Best global alignment: average of R_est * R_gt^T, projected to SO(3).
-        // Fit on matched frames: unmatched ones sit at the IMU's error and would bias it.
-        Mat3 M = Mat3::Zero();
+        int root = 0;
         for (int i = 0; i < N; ++i)
-          if (br.frameMatches[i] > 0) M += frames[i].R * worldFromCamera(S.frames[i].q_gt).transpose();
-        Eigen::JacobiSVD<Mat3> svd(M, Eigen::ComputeFullU | Eigen::ComputeFullV);
-        Mat3 D = Mat3::Identity();
-        D(2, 2) = (svd.matrixU() * svd.matrixV().transpose()).determinant() < 0 ? -1 : 1;
-        Mat3 A = svd.matrixU() * D * svd.matrixV().transpose();
-        double maxE = 0, sumE = 0, maxMatched = 0;
+          if (adj[i].size() > adj[root].size()) root = i;
+        in[root] = true;
+        frames[root].R = Mat3::Identity();
+        for (int added = 1; added < N; ++added) {
+          const PairMatch* best = nullptr;
+          for (auto& pm : pairs)
+            if (in[pm.i] != in[pm.j] && (!best || pm.inliers.size() > best->inliers.size())) best = &pm;
+          if (!best) break;
+          if (in[best->i]) {
+            // R_j = R_i * R_ji^T  (R_ji = R_j^T R_i)
+            frames[best->j].R = frames[best->i].R * best->R_ji.transpose();
+            in[best->j] = true;
+          } else {
+            frames[best->i].R = frames[best->j].R * best->R_ji;
+            in[best->i] = true;
+          }
+        }
+        int connected = (int)std::count(in.begin(), in.end(), true);
+        if (connected < 2) return fail(OS_ERR_INTERNAL, "no overlapping frames could be matched");
+        // Frames not connected keep identity; drop them from the output below.
+        for (int i = 0; i < N; ++i) frames[i].matched = in[i] && frames[i].matched;
+      }
+      BundleOptions bo;
+      bo.useImuPrior = useImu;
+      if (useImu) {
+        // Capture order: by timestamp when recorded, else as listed.
+        std::vector<int> order(N);
+        std::iota(order.begin(), order.end(), 0);
+        bool haveTime = true;
+        for (auto& f : S.frames) haveTime &= f.t_ns != 0;
+        if (haveTime)
+          std::stable_sort(order.begin(), order.end(),
+                           [&](int a, int b) { return S.frames[a].t_ns < S.frames[b].t_ns; });
+        for (int k = 0; k + 1 < N; ++k) bo.sequence.push_back({order[k], order[k + 1]});
+      }
+      bo.cauchyPx = 2.0 / regScale;
+      bo.refineExtrinsic = useImu && pairs.size() >= 6;
+      // Debug knobs for experiments.
+      if (getenv("OS_NO_FRAME_FOCAL")) bo.refineFrameFocal = false;
+      bo.refinePrincipalPoint = pairs.size() >= 8 && !getenv("OS_NO_PP");
+      BundleResult br = bundleAdjust(frames, pairs, K, bo);
+      // Drop gross outliers and refine once more.
+      {
+        const double cut = 4.0 * bo.cauchyPx / K.f;
+        size_t removed = 0;
+        for (auto& pm : pairs) {
+          auto& v = pm.inliers;
+          size_t before = v.size();
+          v.erase(std::remove_if(v.begin(), v.end(),
+                                 [&](const std::pair<int, int>& m) {
+                                   Intrinsics Ka = K, Kb = K;
+                                   Ka.f *= frames[pm.i].focalScale;
+                                   Kb.f *= frames[pm.j].focalScale;
+                                   Vec3 wa = frames[pm.i].R * Ka.unproject(frames[pm.i].pts[m.first].x(),
+                                                                           frames[pm.i].pts[m.first].y());
+                                   Vec3 wb = frames[pm.j].R * Kb.unproject(frames[pm.j].pts[m.second].x(),
+                                                                           frames[pm.j].pts[m.second].y());
+                                   return (wa - wb).norm() > cut;
+                                 }),
+                  v.end());
+          removed += before - v.size();
+        }
+        if (removed > 0) br = bundleAdjust(frames, pairs, K, bo);
+      }
+      progress(0.48, "align");
+      lap("align");
+
+      // ---------------------------------------------------------------- level and orient
+      Mat3 G = Mat3::Identity();
+      if (useImu) {
+        Vec3 down = Vec3::Zero();
         for (int i = 0; i < N; ++i) {
-          double e = rad2deg(angleBetween(frames[i].R, A * worldFromCamera(S.frames[i].q_gt)));
-          jframes[i]["gt_error_deg"] = e;
-          maxE = std::max(maxE, e);
-          if (br.frameMatches[i] > 0) maxMatched = std::max(maxMatched, e);
-          sumE += e;
+          Mat3 Rimu = frames[i].R_imu * br.extrinsic;
+          down += frames[i].R * (Rimu.transpose() * Vec3(0, 0, -1));
         }
-        double imuMax = 0;
-        for (int i = 0; i < N; ++i)
-          imuMax = std::max(imuMax, rad2deg(angleBetween(worldFromCamera(S.frames[i].q), worldFromCamera(S.frames[i].q_gt))));
-        rep["ground_truth"] = {{"max_error_deg", maxE}, {"mean_error_deg", sumE / N}, {"imu_max_error_deg", imuMax},
-                               {"max_error_matched_deg", maxMatched}};
+        G = rotationTaking(down, Vec3(0, 0, -1));
+      } else {
+        // Brown-Lowe wave correction: "up" is perpendicular to the cameras' x axes.
+        Mat3 C = Mat3::Zero();
+        Vec3 ysum = Vec3::Zero();
+        for (int i = 0; i < N; ++i) {
+          if (!frames[i].matched) continue;
+          C += frames[i].R.col(0) * frames[i].R.col(0).transpose();
+          ysum += frames[i].R.col(1);
+        }
+        Eigen::SelfAdjointEigenSolver<Mat3> es(C);
+        Vec3 up = es.eigenvectors().col(0);
+        if (up.dot(-ysum) < 0) up = -up;
+        G = rotationTaking(up, Vec3(0, 0, 1));
       }
-    }
-    rep["frames"] = jframes;
-    rep["pairs"] = pairs.size();
-    rep["candidate_pairs"] = candidates.size();
-    rep["intrinsics"] = {{"focal_px", K.f}, {"focal_px_initial", S.focal_px}, {"k1", K.k1}, {"k2", K.k2},
-                         {"cx", K.cx}, {"cy", K.cy}};
-    rep["bundle"] = {{"iterations", br.iterations}, {"initial_cost", br.initialCost}, {"final_cost", br.finalCost},
-                     {"extrinsic_deg", rad2deg(Eigen::AngleAxisd(br.extrinsic).angle())}};
+      for (auto& F : frames) F.R = G * F.R;
+      int ref = -1;
+      for (int i = 0; i < N && ref < 0; ++i) {
+        double yaw, pitch;
+        yawPitchFromDir(frames[i].R.col(2), yaw, pitch);
+        if (std::abs(pitch) < deg2rad(20) && (frames[i].matched || useImu)) ref = i;
+      }
+      if (ref < 0) ref = 0;
+      Mat3 Gyaw = Mat3::Identity();
+      if (o.recenter_yaw) {
+        double yaw, pitch;
+        yawPitchFromDir(frames[ref].R.col(2), yaw, pitch);
+        Gyaw = Eigen::AngleAxisd(yaw, Vec3::UnitZ()).toRotationMatrix();
+        for (auto& F : frames) F.R = Gyaw * F.R;
+      }
+      worldFromImu = Gyaw * G;  // output world from IMU world (when the IMU was used)
 
-    // ---------------------------------------------------------------- photometric
+      // ---------------------------------------------------------------- quality
+      std::vector<double> rmsPxReg(N);
+      for (int i = 0; i < N; ++i) rmsPxReg[i] = br.frameRmsRad[i] * K.f * regScale;
+      std::vector<double> sorted;
+      for (int i = 0; i < N; ++i)
+        if (br.frameMatches[i] > 0) sorted.push_back(rmsPxReg[i]);
+      std::sort(sorted.begin(), sorted.end());
+      double med = sorted.empty() ? 0 : sorted[sorted.size() / 2];
+      json jframes = json::array();
+      for (int i = 0; i < N; ++i) include[i] = useImu || frames[i].matched;
+      for (int i = 0; i < N; ++i) {
+        std::string reason;
+        if (br.frameMatches[i] == 0) reason = useImu ? "unmatched" : "dropped";
+        else if (rmsPxReg[i] > 2.5 || (rmsPxReg[i] > 1.5 && rmsPxReg[i] > 3 * med)) reason = "parallax";
+        json jf = {{"index", i}, {"target", S.frames[i].target}, {"matches", br.frameMatches[i]},
+                   {"focal_scale", frames[i].focalScale},
+                   {"rms_deg", rad2deg(br.frameRmsRad[i])}, {"rms_px", rmsPxReg[i] / regScale},
+                   {"flagged", !reason.empty()}, {"reason", reason}};
+        Quat qo = worldFromDevice(frames[i].R);
+        jf["q"] = {qo.w(), qo.x(), qo.y(), qo.z()};
+        jframes.push_back(jf);
+      }
+      // Rotation error against ground truth (synthetic sessions), modulo one global rotation.
+      {
+        bool all = true;
+        for (auto& f : S.frames) all &= f.has_gt;
+        if (all) {
+          // Best global alignment: average of R_est * R_gt^T, projected to SO(3).
+          // Fit on matched frames: unmatched ones sit at the IMU's error and would bias it.
+          Mat3 M = Mat3::Zero();
+          for (int i = 0; i < N; ++i)
+            if (br.frameMatches[i] > 0) M += frames[i].R * worldFromCamera(S.frames[i].q_gt).transpose();
+          Eigen::JacobiSVD<Mat3> svd(M, Eigen::ComputeFullU | Eigen::ComputeFullV);
+          Mat3 D = Mat3::Identity();
+          D(2, 2) = (svd.matrixU() * svd.matrixV().transpose()).determinant() < 0 ? -1 : 1;
+          Mat3 A = svd.matrixU() * D * svd.matrixV().transpose();
+          double maxE = 0, sumE = 0, maxMatched = 0;
+          for (int i = 0; i < N; ++i) {
+            double e = rad2deg(angleBetween(frames[i].R, A * worldFromCamera(S.frames[i].q_gt)));
+            jframes[i]["gt_error_deg"] = e;
+            maxE = std::max(maxE, e);
+            if (br.frameMatches[i] > 0) maxMatched = std::max(maxMatched, e);
+            sumE += e;
+          }
+          double imuMax = 0;
+          for (int i = 0; i < N; ++i)
+            imuMax = std::max(imuMax, rad2deg(angleBetween(worldFromCamera(S.frames[i].q), worldFromCamera(S.frames[i].q_gt))));
+          rep["ground_truth"] = {{"max_error_deg", maxE}, {"mean_error_deg", sumE / N}, {"imu_max_error_deg", imuMax},
+                                 {"max_error_matched_deg", maxMatched}};
+        }
+      }
+      rep["frames"] = jframes;
+      rep["pairs"] = pairs.size();
+      rep["candidate_pairs"] = candidates.size();
+      rep["intrinsics"] = {{"focal_px", K.f}, {"focal_px_initial", S.focal_px}, {"k1", K.k1}, {"k2", K.k2},
+                           {"cx", K.cx}, {"cy", K.cy}};
+      rep["bundle"] = {{"iterations", br.iterations}, {"initial_cost", br.initialCost}, {"final_cost", br.finalCost},
+                       {"extrinsic_deg", rad2deg(Eigen::AngleAxisd(br.extrinsic).angle())}};
+
+      // ---------------------------------------------------------------- photometric
+      const Intrinsics Ks = scaled(K, smallScale);
+      if (o.photometric) {
+        Canvas pc = Canvas::equirect(1024);
+        std::vector<Warped> pw(N);
+        std::vector<PhotometricInput> in;
+        std::vector<int> idx;
+        // Exposure prior: brightness is proportional to exposure time x ISO.
+        std::vector<double> lg(N, 0.0);
+        bool haveExposure = true;
+        for (auto& f : S.frames) haveExposure &= f.exposure_s > 0 && f.iso > 0;
+        if (haveExposure) {
+          double mean = 0;
+          for (int i = 0; i < N; ++i) mean += (lg[i] = std::log(S.frames[i].exposure_s * S.frames[i].iso));
+          mean /= N;
+          for (auto& v : lg) v -= mean;
+        }
+        cv::parallel_for_(cv::Range(0, N), [&](const cv::Range& r) {
+          for (int i = r.start; i < r.end; ++i) {
+            if (!include[i]) continue;
+            WarpParams wp;
+            wp.R = frames[i].R;
+            wp.K = Ks;
+            wp.K.f *= frames[i].focalScale;
+            wp.cubic = false;
+            pw[i] = warpFrame(small[i], pc, wp, frameFootprint(pc, wp.R, wp.K, small[i].size()), kWarpR2);
+          }
+        });
+        for (int i = 0; i < N; ++i) {
+          if (!include[i]) continue;
+          in.push_back({&pw[i], lg[i]});
+          idx.push_back(i);
+        }
+        PhotometricResult pr = solvePhotometric(in, pc.width, true, haveExposure ? 0.15 : 0.3);
+        if (pr.ok) {
+          for (size_t k = 0; k < idx.size(); ++k) corr[idx[k]] = pr.correction[k];
+          std::copy(pr.vig, pr.vig + 3, vig);
+        }
+        json jg = json::array();
+        for (int i = 0; i < N; ++i) jg.push_back({corr[i][2], corr[i][1], corr[i][0]});
+        rep["photometric"] = {{"ok", pr.ok}, {"observations", pr.observations}, {"rms_before", pr.rmsBefore},
+                              {"rms_after", pr.rmsAfter}, {"vignetting", {vig[0], vig[1], vig[2]}},
+                              {"gains_rgb", jg}};
+      }
+      progress(0.55, "photometric");
+      lap("photometric");
+      saveAlignment(dir, alignKey, frames, K, corr, vig, include, worldFromImu, rep);
+      return OS_OK;
+    };
+    bool reused = o.reuse_alignment && loadAlignment(dir, alignKey, frames, K, corr, vig, include, worldFromImu, rep);
+    if (reused) {
+      std::atomic<int> loadErrors{0};
+      cv::parallel_for_(cv::Range(0, N), [&](const cv::Range& r) {
+        for (int i = r.start; i < r.end; ++i) {
+          small[i] = loadScaled(dir + "/" + S.frames[i].file, fullSize, smallScale, false);
+          if (small[i].empty()) ++loadErrors;
+        }
+      });
+      if (loadErrors > 0) return fail(OS_ERR_IO, "could not read " + std::to_string(loadErrors.load()) + " frame(s)");
+      progress(0.55, "photometric");
+      lap("reuse_alignment");
+    } else {
+      int rc = align();
+      if (rc != OS_OK) return rc;
+    }
+    rep["alignment_reused"] = reused;
     const int W = std::max(512, (o.output_width > 0 ? o.output_width : 8192) / 256 * 256);
     const int H = W / 2;
     const Intrinsics Ks = scaled(K, smallScale);
-    std::array<double, 3> unit{1, 1, 1};
-    std::vector<std::array<double, 3>> corr(N, unit);
-    double vig[3] = {0, 0, 0};
-    if (o.photometric) {
-      Canvas pc = Canvas::equirect(preview ? 512 : 1024);
-      std::vector<Warped> pw(N);
-      std::vector<PhotometricInput> in;
-      std::vector<int> idx;
-      // Exposure prior: brightness is proportional to exposure time x ISO.
-      std::vector<double> lg(N, 0.0);
-      bool haveExposure = true;
-      for (auto& f : S.frames) haveExposure &= f.exposure_s > 0 && f.iso > 0;
-      if (haveExposure) {
-        double mean = 0;
-        for (int i = 0; i < N; ++i) mean += (lg[i] = std::log(S.frames[i].exposure_s * S.frames[i].iso));
-        mean /= N;
-        for (auto& v : lg) v -= mean;
-      }
-      cv::parallel_for_(cv::Range(0, N), [&](const cv::Range& r) {
-        for (int i = r.start; i < r.end; ++i) {
-          if (!include[i]) continue;
-          WarpParams wp;
-          wp.R = frames[i].R;
-          wp.K = Ks;
-          wp.K.f *= frames[i].focalScale;
-          wp.cubic = false;
-          pw[i] = warpFrame(small[i], pc, wp, frameFootprint(pc, wp.R, wp.K, small[i].size()), kWarpR2);
-        }
-      });
-      for (int i = 0; i < N; ++i) {
-        if (!include[i]) continue;
-        in.push_back({&pw[i], lg[i]});
-        idx.push_back(i);
-      }
-      PhotometricResult pr = solvePhotometric(in, pc.width, true, haveExposure ? 0.15 : 0.3);
-      if (pr.ok) {
-        for (size_t k = 0; k < idx.size(); ++k) corr[idx[k]] = pr.correction[k];
-        std::copy(pr.vig, pr.vig + 3, vig);
-      }
-      json jg = json::array();
-      for (int i = 0; i < N; ++i) jg.push_back({corr[i][2], corr[i][1], corr[i][0]});
-      rep["photometric"] = {{"ok", pr.ok}, {"observations", pr.observations}, {"rms_before", pr.rmsBefore},
-                            {"rms_after", pr.rmsAfter}, {"vignetting", {vig[0], vig[1], vig[2]}},
-                            {"gains_rgb", jg}};
-    }
-    progress(0.55, "photometric");
-    lap("photometric");
 
     // ---------------------------------------------------------------- seams
     const int Ws = std::min(2048, std::max(256, W / 4)) / 32 * 32;

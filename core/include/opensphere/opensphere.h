@@ -76,6 +76,8 @@ typedef struct {
   int max_registration_pixels; /* 0 = 1.2 MP */
   const char* software;   /* written as CaptureSoftware/StitchingSoftware; NULL = "OpenSphere <ver>" */
   const char* debug_dir;  /* NULL, or a directory for intermediate images */
+  int reuse_alignment;    /* 1 = reuse <session>/alignment.json from an earlier stitch of the
+                             same frames (e.g. the preview), skipping registration (default 1) */
 } os_stitch_options;
 
 /** Fills opts with the defaults described above. */

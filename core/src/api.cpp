@@ -47,6 +47,7 @@ void os_default_stitch_options(os_stitch_options* o) {
   o->max_registration_pixels = 1200000;
   o->software = nullptr;
   o->debug_dir = nullptr;
+  o->reuse_alignment = 1;
 }
 
 int os_stitch(const char* session_dir, const char* output_path, const os_stitch_options* opts,

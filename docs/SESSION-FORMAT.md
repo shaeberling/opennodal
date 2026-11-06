@@ -11,7 +11,13 @@ be re-stitched at any time and resumed by appending frames.
   pano.jpg            the stitched result (written by the app after os_stitch)
   preview.jpg         the fast preview stitch
   report.json         the last stitch report
+  alignment.json      written by os_stitch: rotations, intrinsics, gains for these frames
 ```
+
+`alignment.json` lets a second stitch of the same frames (the full-resolution pass after the
+preview, or a re-stitch at another size) skip registration and calibration entirely. It is keyed on
+the frame list, the recorded orientations and the options that change the alignment, so adding,
+removing or retaking a frame invalidates it automatically; deleting it is always safe.
 
 ## Frames
 
@@ -114,11 +120,15 @@ Written by `os_stitch` (also returned in its buffer):
   "ok": true,
   "output": { "width": 8192, "height": 4096, "cropped_top": 0, "cropped_height": 4096 },
   "intrinsics": { "focal_px": 3101.7, "k1": -0.012, "k2": 0.003 },
-  "frames": [ { "index": 0, "matches": 812, "rms_deg": 0.04, "flagged": false, "reason": "" } ],
+  "frames": [ { "index": 0, "target": 8, "matches": 812, "rms_deg": 0.04, "rms_px": 1.1, "focal_scale": 1.0003,
+                "flagged": false, "reason": "", "q": [0.71, 0.70, 0.0, 0.0] } ],
+  "alignment_reused": false,
   "pairs": 71,
   "timings_ms": { "register": 2100, "align": 180, "photometric": 400, "seams": 900, "blend": 5200, "write": 700 }
 }
 ```
 
-`flagged: true` means the frame's alignment residual is high (parallax, motion blur) or it has
-too few matches; the app offers a retake of its `target`.
+`flagged: true` with `reason` `parallax` means the frame's alignment residual is high (the lens
+moved, or motion blur); `unmatched` means nothing in it matched any neighbour (blank sky or wall),
+so it sits where the IMU put it. The app offers a retake of its `target`. `q` is the frame's
+final world_from_device in the output panorama's frame.

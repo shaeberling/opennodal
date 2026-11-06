@@ -24,7 +24,7 @@ static int usage() {
           "  plan [hfov vfov overlap]           print the capture plan\n"
           "  synth <equirect> <session_dir> [options]   render a synthetic capture session\n"
           "  stitch <session_dir> <out.jpg> [--width N] [--preview] [--no-imu] [--voronoi]\n"
-          "         [--no-photometric] [--no-poles] [--no-nadir] [--keep-yaw] [--debug DIR]\n"
+          "         [--no-photometric] [--no-poles] [--no-nadir] [--keep-yaw] [--no-reuse] [--debug DIR]\n"
           "  eval <session_dir> <report.json> [--pano out.jpg --source equirect]\n"
           "  cube <equirect.jpg> <face_size> <out_prefix>\n");
   return 2;
@@ -53,6 +53,7 @@ static int cmdStitch(int argc, char** argv) {
     else if (a == "--bands" && i + 1 < argc) o.blend_bands = atoi(argv[++i]);
     else if (a == "--threads" && i + 1 < argc) o.num_threads = atoi(argv[++i]);
     else if (a == "--debug" && i + 1 < argc) o.debug_dir = argv[++i];
+    else if (a == "--no-reuse") o.reuse_alignment = 0;
     else { fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
   }
   std::string report(1 << 20, '\0');
