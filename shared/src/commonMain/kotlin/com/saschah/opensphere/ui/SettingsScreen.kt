@@ -35,7 +35,13 @@ fun SettingsScreen(graph: AppGraph, nav: Navigator) {
             TextButton(onClick = { nav.back() }) { Text("Back") }
             Text("Settings", style = MaterialTheme.typography.headlineSmall)
         }
-        SettingRow("Adaptive exposure", "Let exposure follow each shot instead of locking it at the horizon. Helps with very bright windows; the stitcher evens the gains out.") {
+        SettingRow(
+            "Unlock exposure",
+            "Off (recommended): exposure, white balance and focus are locked at the first shot, so brightness and colour " +
+                "do not shift across the sphere; undoing the first shot unlocks them again. On: exposure follows each shot. " +
+                "That can keep more of a high-contrast room, but makes stitching and evening out brightness harder. " +
+                "White balance and focus stay locked either way.",
+        ) {
             Switch(s.adaptiveExposure, onCheckedChange = { v -> graph.settings.update { it.copy(adaptiveExposure = v) } })
         }
         SettingRow("Output resolution", if (canDo16k) "16K needs a phone with 8 GB of memory or more." else "This device has too little memory for 16K.") {

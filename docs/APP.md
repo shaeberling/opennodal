@@ -25,14 +25,25 @@ files, the gallery, keeping a long job alive).
 
 ## How a capture works
 
-1. The camera reports its `CameraSpec` (upright portrait size, focal length in pixels). The planner
-   (`os_plan_targets`) turns its FOV into targets: 26 for a 54° × 69° main camera.
-2. Every orientation sample (≈100–200 Hz) goes into `OrientationBuffer` and through `AutoShutter`:
-   it fires when the optical axis is within 2° of the nearest unfilled target, the angular rate
-   has stayed under 3°/s for 150 ms, and the phone is within ±5° of portrait roll (no roll check
-   within 10° of the poles).
-3. The first shot locks focus, white balance and (unless *Adaptive exposure*) exposure, metered
-   where the user is pointing — the horizon, in practice.
+1. The camera reports its `CameraSpec` (upright portrait size, focal length in pixels: on Android
+   the live `LENS_INTRINSIC_CALIBRATION` from the capture results, which follows focus). The
+   planner (`os_plan_targets`) turns its FOV into targets: 26 for a 54° × 69° main camera. The
+   Android preview is bound at a fixed 60 fps where the phone allows it beside the full-size still
+   stream (else 30 fps), so the image keeps up with the guide dots and a dim room cannot drop it to
+   15 fps; `log.txt` records the preview's real rate and latency.
+2. Orientation comes from `GyroFusion` on Android (calibrated gyro + accelerometer, never the
+   platform's game rotation vector) and CoreMotion on iOS. Every sample (≈200 Hz) goes into
+   `OrientationBuffer` and through `AutoShutter`: a 2 s countdown starts when the optical axis is
+   within 2° of the nearest unfilled target, the angular rate is under 3°/s and the phone is
+   within ±5° of portrait roll (no roll check within 10° of the poles); it keeps running while the
+   axis stays within 3.5°, and fires at zero. Around the next target the overlay shows the
+   countdown, and a ring with an arrow for which way and how far to turn the phone upright. The
+   simulated camera counts down 0.3 s.
+3. The first shot locks focus, white balance and (unless *Unlock exposure*) exposure, metered
+   where the user is pointing — the horizon, in practice. *Undo* removes the run's last frame
+   (from session.json, disk, the overlay and the drift filter, which is rebuilt from the others);
+   undoing the run's first frame unlocks focus, exposure and white balance again. Frame file
+   numbers are never reused within a session.
 4. The frame's timestamp is the exposure midpoint on the sensor clock (Android SENSOR_TIMESTAMP +
    exposure/2; iOS photo host time + exposure/2); its orientation is the buffer SLERPed there.
    The JPEG is written as the camera produced it (sensor-up with an EXIF Orientation tag is fine:
@@ -44,6 +55,12 @@ The overlay draws each captured frame's thumbnail through the homography
 `view · K · R_curᵀ · R_frame · K⁻¹ · thumb→frame`, so the sphere visibly fills up without GL; the
 viewer draws the six cube faces (`os_equirect_to_cube`) the same way, split into 8 × 8 cells so
 cells behind the eye can be skipped.
+
+*Open in viewer* (Android) asks Google Play services' panorama API for its Photo Sphere viewer
+intent first; Play services 25.26 answers `API_UNAVAILABLE` (the API is a stub now). It then saves
+the panorama to the photo library (reusing the entry saved before) and opens that item in Google
+Photos, which shows a library item with GPano metadata as a photo sphere (the 360° badge opens its
+sphere viewer). The same file opened from the app's FileProvider shows flat.
 
 ## Simulated camera and the autopilot
 

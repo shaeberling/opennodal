@@ -23,6 +23,7 @@ import com.saschah.opensphere.session.SessionLog
 import com.saschah.opensphere.session.SessionPlan
 import com.saschah.opensphere.session.SessionStore
 import com.saschah.opensphere.settings.Settings
+import okio.Path.Companion.toPath
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,6 +54,8 @@ data class CaptureUiState(
     val frames: List<PlacedFrame> = emptyList(),
     val capturing: Boolean = false,
     val message: String? = null,
+    /** Frames this run took that Undo can still remove. */
+    val undoable: Int = 0,
 )
 
 /**
@@ -81,7 +84,17 @@ class CaptureSession(
     val drift = YawDrift()
     /** Frames of this run registered by the images: frame index -> world_from_device. */
     private val vision = HashMap<Int, Quaternion>()
-    private val shutter = AutoShutter()
+    // A 2 s countdown before each shot keeps real photos sharp; the simulated
+    // camera renders sharp frames anyway and the autopilot should stay quick.
+    private val shutter = AutoShutter(if (camera.isSimulated) ShutterRules(holdNs = 300_000_000L) else ShutterRules())
+    /** Guards [vision] and [observations]: the frame preparer and Undo both touch them. */
+    private val visionLock = SpinLock()
+    /** What [drift] was told per frame index of this run (t, raw, vision), so Undo can replay the rest. */
+    private val observations = HashMap<Int, Triple<Long, Quaternion, Quaternion>>()
+    /** Frames the session had before this run: Undo stops there. */
+    private var runStart = 0
+    /** Highest frame file number used, so an undone number is never reused (its features may still be cached). */
+    private var lastNumber = 0
     private val sessionLock = Mutex()
 
     private val state = MutableStateFlow(CaptureUiState())
@@ -140,6 +153,8 @@ class CaptureSession(
             info = store.create(newSession(spec, hfov, vfov))
         }
         val existingFrames = info!!.session.frames
+        runStart = existingFrames.size
+        lastNumber = existingFrames.mapNotNull { numberOf(it.file) }.maxOrNull() ?: existingFrames.size
         val filled = existingFrames.mapNotNull { it.target }.filter { it in activeTargets }.toSet()
         state.value = state.value.copy(filled = filled)
         scope.launch {
@@ -229,8 +244,11 @@ class CaptureSession(
                 locked = true
             }
             val n = current.session.frames.size + 1
-            val rel = SessionStore.frameName(n)
+            val number = maxOf(lastNumber, current.session.frames.size) + 1
+            lastNumber = number
+            val rel = SessionStore.frameName(number)
             val path = (current.dir / rel).toString()
+            if (n == runStart + 1) camera.diagnostics()?.let { log("Camera", it) }
             val shot = camera.capture(path)
             if (!shot.ok) {
                 log("Capture", "frame $n (target $target) failed: ${shot.error}")
@@ -283,6 +301,7 @@ class CaptureSession(
                 filled = state.value.filled + target,
                 frames = if (placed != null) state.value.frames + placed else state.value.frames,
                 message = null,
+                undoable = (info?.session?.frames?.size ?: 0) - runStart,
             )
             shots.tryEmit(target)
             info?.session?.camera?.let { cam ->
@@ -306,8 +325,19 @@ class CaptureSession(
      * [drift]. The first frame is the reference. Runs on the frame preparer.
      */
     private fun register(index: Int, path: String, tNs: Long, raw: Quaternion, cam: SessionCamera) {
-        if (vision.isEmpty()) {
-            vision[index] = raw
+        if (!stillThere(index, tNs)) {
+            // Undone while it was being prepared: its feature cache is all that is left.
+            store.deleteFile((path + ".feat").toPath())
+            return
+        }
+        val first = visionLock.withLock {
+            if (vision.isEmpty()) {
+                vision[index] = raw
+                observations[index] = Triple(tNs, raw, raw)
+                true
+            } else false
+        }
+        if (first) {
             drift.observe(tNs, raw, raw)
             log("Drift", "frame ${index + 1}: the reference for this run")
             return
@@ -317,7 +347,7 @@ class CaptureSession(
         val predicted = drift.correct(tNs, raw)
         val axis = com.saschah.opensphere.math.opticalAxis(predicted)
         val sigmaDeg = (drift.sigmaRad(tNs) ?: 0.0) * 180 / kotlin.math.PI
-        val near = vision.entries
+        val near = visionLock.withLock { vision.toMap() }.entries
             .map { it to com.saschah.opensphere.math.angleBetween(axis, com.saschah.opensphere.math.opticalAxis(it.value)) }
             .filter { it.second < 1.2 * maxOf(cam.focalPx.let { f -> 2 * kotlin.math.atan(cam.imageHeight / 2.0 / f) }, 0.5) }
             .sortedBy { it.second }
@@ -342,7 +372,11 @@ class CaptureSession(
                     cam.imageWidth, cam.imageHeight, cam.focalPx, usedWindow,
                 )
             } ?: continue
-            vision[index] = r.q
+            if (!stillThere(index, tNs)) return
+            visionLock.withLock {
+                vision[index] = r.q
+                observations[index] = Triple(tNs, raw, r.q)
+            }
             drift.observe(tNs, raw, r.q)
             log(
                 "Drift", "frame ${index + 1} vs ${j + 1}: ${r.inliers} inliers (window ${usedWindow.toFloat()} deg), " +
@@ -359,6 +393,59 @@ class CaptureSession(
             return
         }
         log("Drift", "frame ${index + 1}: no registration against ${near.map { it.first.key + 1 }} (${vision.size} placed)")
+    }
+
+    /** Frame [index] is still the one taken at [tNs] (not undone, not replaced by a later shot). */
+    private fun stillThere(index: Int, tNs: Long) = info?.session?.frames?.getOrNull(index)?.tNs == tNs
+
+    private fun numberOf(file: String): Int? =
+        file.substringAfterLast('/').substringBefore('.').toIntOrNull()
+
+    /**
+     * Removes the last frame this run took: from session.json, from disk, from
+     * the overlay and from the drift estimate. Undoing the run's first frame
+     * unlocks exposure, focus and white balance again, so the next shot meters
+     * afresh.
+     */
+    fun undoLast() {
+        if (shutter.busy || state.value.capturing) return
+        scope.launch {
+            val removed = sessionLock.withLock {
+                val cur = info ?: return@withLock null
+                val frames = cur.session.frames
+                if (frames.size <= runStart) return@withLock null
+                val last = frames.last()
+                val s = cur.session.copy(frames = frames.dropLast(1))
+                store.save(cur.dir, s)
+                info = cur.copy(session = s)
+                store.deleteFile(cur.dir / last.file)
+                store.deleteFile(cur.dir / (last.file + ".feat"))
+                Triple(frames.size - 1, last, s)
+            } ?: return@launch
+            val (index, frame, session) = removed
+            // The drift filter cannot forget one observation: start over with the others.
+            val rest = visionLock.withLock {
+                vision.remove(index)
+                observations.remove(index)
+                observations.values.sortedBy { it.first }
+            }
+            drift.reset()
+            for ((t, raw, vis) in rest) drift.observe(t, raw, vis)
+            val filled = session.frames.mapNotNull { it.target }.filter { it in activeTargets }.toSet()
+            state.value = state.value.copy(
+                filled = filled,
+                frames = state.value.frames.filter { it.frameIndex != index },
+                undoable = session.frames.size - runStart,
+                message = null,
+            )
+            shutter.reset()
+            log("Capture", "undo: frame ${index + 1} (target ${frame.target}, ${frame.file}) removed")
+            if (session.frames.size <= runStart && locked) {
+                camera.unlockForSession()
+                locked = false
+                log("Capture", "no frames left in this run: exposure, focus and white balance unlocked")
+            }
+        }
     }
 
     private fun placedFrame(index: Int, f: SessionFrame, spec: CameraSpec): PlacedFrame {

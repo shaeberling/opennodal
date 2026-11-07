@@ -37,6 +37,8 @@ import com.saschah.opensphere.math.Mat3
 import com.saschah.opensphere.math.Vec3
 import com.saschah.opensphere.math.cameraForYawPitch
 import com.saschah.opensphere.platform.decodeImageFile
+import com.saschah.opensphere.platform.hasPanoramaViewer
+import com.saschah.opensphere.platform.openInPanoramaViewer
 import com.saschah.opensphere.platform.saveToGallery
 import com.saschah.opensphere.platform.shareImage
 import com.saschah.opensphere.session.exists
@@ -155,6 +157,11 @@ fun ViewerScreen(graph: AppGraph, nav: Navigator, sessionId: String, autoSave: B
                             status = err ?: "Saved to the photo library"
                         }
                     }) { Text("Save to gallery", color = Color.White) }
+                    if (hasPanoramaViewer) {
+                        TextButton(onClick = {
+                            scope.launch { status = openInPanoramaViewer(pano.toString(), "OpenSphere_${info.id}.jpg") }
+                        }) { Text("Open in viewer", color = Color.White) }
+                    }
                 }
             }
         }

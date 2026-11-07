@@ -17,6 +17,7 @@ import platform.AVFoundation.AVCaptureDeviceTypeBuiltInWideAngleCamera
 import platform.AVFoundation.AVCaptureExposureModeContinuousAutoExposure
 import platform.AVFoundation.AVCaptureExposureModeLocked
 import platform.AVFoundation.AVCaptureFocusModeAutoFocus
+import platform.AVFoundation.AVCaptureFocusModeContinuousAutoFocus
 import platform.AVFoundation.AVCaptureFocusModeLocked
 import platform.AVFoundation.AVCapturePhoto
 import platform.AVFoundation.AVCapturePhotoCaptureDelegateProtocol
@@ -26,6 +27,7 @@ import platform.AVFoundation.AVCaptureSession
 import platform.AVFoundation.AVCaptureSessionPresetPhoto
 import platform.AVFoundation.AVCaptureVideoOrientationPortrait
 import platform.AVFoundation.AVCaptureVideoPreviewLayer
+import platform.AVFoundation.AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance
 import platform.AVFoundation.AVCaptureWhiteBalanceModeLocked
 import platform.AVFoundation.AVLayerVideoGravityResizeAspect
 import platform.AVFoundation.AVMediaTypeVideo
@@ -130,6 +132,19 @@ class IosCameraController : CameraController {
             dev.unlockForConfiguration()
         }
         Platform.log("Camera", "locked")
+    }
+
+    override suspend fun unlockForSession() {
+        val dev = device ?: return
+        if (dev.lockForConfiguration(null)) {
+            if (dev.isFocusModeSupported(AVCaptureFocusModeContinuousAutoFocus)) dev.focusMode = AVCaptureFocusModeContinuousAutoFocus
+            if (dev.isExposureModeSupported(AVCaptureExposureModeContinuousAutoExposure)) dev.exposureMode = AVCaptureExposureModeContinuousAutoExposure
+            if (dev.isWhiteBalanceModeSupported(AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance)) {
+                dev.whiteBalanceMode = AVCaptureWhiteBalanceModeContinuousAutoWhiteBalance
+            }
+            dev.unlockForConfiguration()
+        }
+        Platform.log("Camera", "unlocked")
     }
 
     override suspend fun capture(path: String): CapturedFrame = suspendCancellableCoroutine { cont ->

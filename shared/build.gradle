@@ -169,6 +169,8 @@ kotlin {
                 implementation 'androidx.exifinterface:exifinterface:1.4.2'
                 implementation 'androidx.core:core:1.19.0'
                 implementation 'androidx.activity:activity-compose:1.12.0'
+                // Google Play services' Photo Sphere viewer (ViewerScreen: "Open in viewer").
+                implementation 'com.google.android.gms:play-services-panorama:17.1.0'
             }
         }
         commonTest {

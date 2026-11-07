@@ -123,6 +123,83 @@ actual fun shareFile(path: String, mimeType: String, title: String) {
     appContext.startActivity(Intent.createChooser(send, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
+actual val hasPanoramaViewer: Boolean = true
+
+/**
+ * Google Play services' Photo Sphere viewer first. It only opens through the
+ * intent its panorama API builds, after reading the image's GPano metadata
+ * (no viewer intent means it does not take the file for a photo sphere), and
+ * the API grants it read access to our content URI. Play services 25.26 no
+ * longer implements that API (API_UNAVAILABLE: "No bound-service is
+ * registered for action ...panorama.service.START").
+ *
+ * Then Google Photos, from the photo library: it shows a library item with
+ * GPano metadata as a photo sphere (the 360 badge opens its sphere viewer),
+ * while the same file from our FileProvider opens flat. So the panorama is
+ * saved to the library first (or the entry saved earlier is reused).
+ */
+actual suspend fun openInPanoramaViewer(path: String, displayName: String): String = withContext(Dispatchers.IO) {
+    val ctx = appContext
+    val uri = FileProvider.getUriForFile(ctx, "com.saschah.opensphere.files", File(path))
+    val viewer: Intent? = try {
+        val client = com.google.android.gms.common.api.GoogleApiClient.Builder(ctx)
+            .addApi(com.google.android.gms.panorama.Panorama.API).build()
+        try {
+            val conn = client.blockingConnect(5, java.util.concurrent.TimeUnit.SECONDS)
+            if (!conn.isSuccess) {
+                Platform.log("Viewer", "panorama API not available: $conn")
+                null
+            } else {
+                val r = com.google.android.gms.panorama.Panorama.PanoramaApi
+                    .loadPanoramaInfoAndGrantAccess(client, uri).await(5, java.util.concurrent.TimeUnit.SECONDS)
+                Platform.log("Viewer", "panorama API: ${r.status}; viewer intent ${r.viewerIntent}")
+                if (r.status.isSuccess) r.viewerIntent else null
+            }
+        } finally {
+            client.disconnect()
+        }
+    } catch (e: Exception) {
+        Platform.log("Viewer", "panorama API failed: $e")
+        null
+    }
+    withContext(Dispatchers.Main) {
+        if (viewer != null) {
+            try {
+                ctx.startActivity(Intent(viewer).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                return@withContext "Opened in the Photo Sphere viewer"
+            } catch (e: Exception) {
+                Platform.log("Viewer", "panorama viewer did not start: $e")
+            }
+        }
+        val entry = try {
+            withContext(Dispatchers.IO) { galleryEntry(path, displayName) }
+        } catch (e: Exception) {
+            Platform.log("Viewer", "gallery entry failed: $e")
+            null
+        }
+        if (entry != null) {
+            try {
+                ctx.startActivity(
+                    Intent(Intent.ACTION_VIEW).setDataAndType(entry, "image/jpeg")
+                        .setPackage("com.google.android.apps.photos").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+                return@withContext "Saved to the photo library and opened in Google Photos: tap the 360° badge"
+            } catch (e: Exception) {
+                Platform.log("Viewer", "Google Photos did not start: $e")
+            }
+        }
+        val view = Intent(Intent.ACTION_VIEW).setDataAndType(entry ?: uri, "image/jpeg")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        view.clipData = ClipData.newRawUri("panorama", entry ?: uri)
+        try {
+            ctx.startActivity(Intent.createChooser(view, "View panorama").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            "Choose a viewer"
+        } catch (e: Exception) {
+            "No app can show it: $e"
+        }
+    }
+}
+
 actual fun downscaleJpeg(src: String, dst: String, maxDim: Int, quality: Int): Boolean = try {
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeFile(src, bounds)
@@ -223,25 +300,53 @@ private fun ownLogcat(): String = try {
     "logcat unavailable: $e\n"
 }
 
-actual suspend fun saveToGallery(path: String, displayName: String): String? = withContext(Dispatchers.IO) {
-    try {
-        val resolver = appContext.contentResolver
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
-            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
-            if (Build.VERSION.SDK_INT >= 29) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/OpenSphere")
-                put(MediaStore.Images.Media.IS_PENDING, 1)
+private const val GALLERY_DIR = "Pictures/OpenSphere"
+
+/**
+ * The panorama's photo-library entry: the one already saved under
+ * [displayName] (rewritten if the file has changed since, e.g. a re-stitch),
+ * or a new one. Copied byte for byte, so the GPano XMP survives.
+ */
+private fun galleryEntry(path: String, displayName: String): android.net.Uri {
+    val resolver = appContext.contentResolver
+    val file = File(path)
+    val images = MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    if (Build.VERSION.SDK_INT >= 29) {
+        resolver.query(
+            images, arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.SIZE),
+            "${MediaStore.Images.Media.DISPLAY_NAME}=? AND ${MediaStore.Images.Media.RELATIVE_PATH}=?",
+            arrayOf(displayName, "$GALLERY_DIR/"), null,
+        )?.use { c ->
+            if (c.moveToFirst()) {
+                val uri = android.content.ContentUris.withAppendedId(images, c.getLong(0))
+                if (c.getLong(1) != file.length()) {
+                    resolver.openOutputStream(uri, "wt")?.use { out -> file.inputStream().use { it.copyTo(out) } }
+                }
+                return uri
             }
         }
-        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return@withContext "Could not create the gallery entry"
-        // Copied byte for byte, so the GPano XMP Google Photos looks for survives.
-        resolver.openOutputStream(uri)?.use { out -> File(path).inputStream().use { it.copyTo(out) } }
+    }
+    val values = ContentValues().apply {
+        put(MediaStore.Images.Media.DISPLAY_NAME, displayName)
+        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
         if (Build.VERSION.SDK_INT >= 29) {
-            values.clear()
-            values.put(MediaStore.Images.Media.IS_PENDING, 0)
-            resolver.update(uri, values, null, null)
+            put(MediaStore.Images.Media.RELATIVE_PATH, GALLERY_DIR)
+            put(MediaStore.Images.Media.IS_PENDING, 1)
         }
+    }
+    val uri = resolver.insert(images, values) ?: throw java.io.IOException("could not create the gallery entry")
+    resolver.openOutputStream(uri)?.use { out -> file.inputStream().use { it.copyTo(out) } }
+    if (Build.VERSION.SDK_INT >= 29) {
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
+    }
+    return uri
+}
+
+actual suspend fun saveToGallery(path: String, displayName: String): String? = withContext(Dispatchers.IO) {
+    try {
+        galleryEntry(path, displayName)
         null
     } catch (e: Exception) {
         "Saving failed: ${e.message}"

@@ -202,6 +202,10 @@ actual fun platformDiagnostics(): Map<String, String> {
     )
 }
 
+actual val hasPanoramaViewer: Boolean = false
+
+actual suspend fun openInPanoramaViewer(path: String, displayName: String): String = "No photo-sphere viewer on this platform"
+
 actual suspend fun saveToGallery(path: String, displayName: String): String? {
     val ok = suspendCancellableCoroutine<Boolean> { cont ->
         PHPhotoLibrary.requestAuthorizationForAccessLevel(PHAccessLevelAddOnly) { status ->

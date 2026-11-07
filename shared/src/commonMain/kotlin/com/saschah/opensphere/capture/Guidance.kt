@@ -41,9 +41,13 @@ data class ViewMapping(val viewWidth: Float, val viewHeight: Float, val intrinsi
 
 /** Thresholds of the plan's guidance loop. */
 data class ShutterRules(
+    /** How close to the target the countdown starts. */
     val maxErrorRad: Double = 2.0 * DEG,
+    /** How far it may wander once the countdown runs, so a small wobble does not restart it. */
+    val keepErrorRad: Double = 3.5 * DEG,
     val maxRateRadPerS: Double = 3.0 * DEG,
-    val holdNs: Long = 150_000_000L,
+    /** The countdown: on target, still and level this long before the shutter fires. */
+    val holdNs: Long = 2_000_000_000L,
     val maxRollRad: Double = 5.0 * DEG,
     /** No roll check this close to the poles, where roll and yaw are the same thing. */
     val rollFreePitchRad: Double = 80.0 * DEG,
@@ -60,6 +64,10 @@ data class GuideState(
     /** 0..1 of the hold time spent on target. */
     val holdProgress: Float,
     val fire: Boolean,
+    /** Seconds left on the countdown while it runs; null when it is not running. */
+    val countdownS: Double? = null,
+    /** Within the start (or, once counting, the keep) distance of the target. */
+    val onTarget: Boolean = false,
 )
 
 /**
@@ -94,7 +102,9 @@ class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
         val roll = portraitRoll(q)
         val rollOk = abs(nearest.plan.pitchDeg.toRad()) > rules.rollFreePitchRad || abs(roll) <= rules.maxRollRad
         val steady = rateRadPerS < rules.maxRateRadPerS + rateAllowanceRadPerS
-        val ok = err < rules.maxErrorRad && steady && rollOk && !busy
+        val counting = onTargetSinceNs != null && nearest.index == onTargetIndex
+        val onTarget = err < (if (counting) rules.keepErrorRad else rules.maxErrorRad)
+        val ok = onTarget && steady && rollOk && !busy
         if (!ok || nearest.index != onTargetIndex) {
             onTargetSinceNs = if (ok) tNs else null
             onTargetIndex = if (ok) nearest.index else -1
@@ -104,6 +114,7 @@ class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
         val fire = ok && since != null && held >= rules.holdNs
         if (fire) reset()
         val progress = if (since == null) 0f else (held.toFloat() / rules.holdNs).coerceIn(0f, 1f)
-        return GuideState(nearest, err, rateRadPerS, roll, rollOk, steady, progress, fire)
+        val countdown = if (since == null || fire) null else ((rules.holdNs - held) / 1e9).coerceAtLeast(0.0)
+        return GuideState(nearest, err, rateRadPerS, roll, rollOk, steady, progress, fire, countdown, onTarget)
     }
 }

@@ -39,6 +39,12 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
@@ -181,7 +187,11 @@ private fun CaptureContent(
                 Text(it, color = Color(0xFFFF8A80), modifier = Modifier.align(Alignment.CenterHorizontally))
                 Spacer(Modifier.height(8.dp))
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterHorizontally)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
+                androidx.compose.material3.OutlinedButton(
+                    onClick = { session.undoLast() },
+                    enabled = ui.undoable > 0 && !ui.capturing,
+                ) { Text("Undo", color = if (ui.undoable > 0 && !ui.capturing) Color.White else Color.Gray) }
                 androidx.compose.material3.OutlinedButton(
                     onClick = { session.captureNow() },
                     enabled = !ui.capturing && ui.guide?.nearest != null,
@@ -218,8 +228,9 @@ private fun hintFor(ui: CaptureUiState): String? {
     val g = ui.guide ?: return null
     if (g.nearest == null) return "All targets captured — tap Stitch"
     if (ui.capturing) return null
-    if (!g.rollOk) return "Hold the phone upright"
+    if (!g.rollOk) return "Turn the phone upright (follow the arrow)"
     if (!g.steady && g.errorRad < 6 * PI / 180) return "Hold still"
+    g.countdownS?.let { return "Hold still…" }
     return null
 }
 
@@ -232,6 +243,7 @@ private fun CaptureOverlay(
     modifier: Modifier,
 ) {
     val q = ui.orientation ?: return
+    val textMeasurer = rememberTextMeasurer()
     Canvas(modifier) {
         val map = ViewMapping(size.width, size.height, k)
         drawPlacedFrames(ui, q, map)
@@ -249,12 +261,21 @@ private fun CaptureOverlay(
             drawCircle(Color.White.copy(alpha = if (isNext) 1f else 0.7f), radius = (if (isNext) 16 else 9).dp.toPx(),
                 center = c, style = Stroke(width = 2.5.dp.toPx()))
             if (isNext) {
-                val prog = ui.guide?.holdProgress ?: 0f
+                val g = ui.guide
+                val prog = g?.holdProgress ?: 0f
                 if (prog > 0f) {
                     drawArc(Color(0xFF8BD9A6), -90f, 360f * prog, false,
                         topLeft = Offset(c.x - 22.dp.toPx(), c.y - 22.dp.toPx()), size = Size(44.dp.toPx(), 44.dp.toPx()),
                         style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round))
                 }
+                // The countdown, in whole seconds left.
+                g?.countdownS?.let { left ->
+                    val label = kotlin.math.ceil(left).toInt().coerceAtLeast(1).toString()
+                    val layout = textMeasurer.measure(label, countdownStyle)
+                    drawText(layout, topLeft = Offset(c.x - layout.size.width / 2f, c.y - layout.size.height / 2f))
+                }
+                // Which way, and how far, to turn the phone upright (roll does not matter near the poles).
+                if (g != null && abs(t.plan.pitchDeg) <= 80.0) drawRollGauge(c, g.rollRad, g.rollOk, textMeasurer)
             }
         }
         // Crosshair on the optical axis.
@@ -294,6 +315,48 @@ private fun DrawScope.drawPlacedFrames(ui: CaptureUiState, q: Quaternion, map: V
         val h = view * kv * rel * kInverse(kf) * thumbToFrame(thumb.width, thumb.height, kf.width, kf.height)
         drawImageHomography(thumb, h, alpha = 0.55f)
     }
+}
+
+private val countdownStyle = TextStyle(color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+private val gaugeStyle = TextStyle(color = Color(0xFFFFC66D), fontSize = 13.sp, fontWeight = FontWeight.Bold)
+
+/**
+ * A ring around the next target: a mark at 12 o'clock and an arc from it with
+ * an arrowhead, showing which way to turn the phone about the lens and how far
+ * (drawn 3x, so a few degrees are visible; the label says the real angle).
+ * [rollRad] > 0 is the phone turned clockwise, as its user sees it.
+ */
+private fun DrawScope.drawRollGauge(c: Offset, rollRad: Double, ok: Boolean, measurer: TextMeasurer) {
+    val r = 36.dp.toPx()
+    val tl = Offset(c.x - r, c.y - r)
+    val box = Size(2 * r, 2 * r)
+    drawCircle(Color.White.copy(alpha = 0.25f), radius = r, center = c, style = Stroke(width = 2.dp.toPx()))
+    drawLine(Color.White, Offset(c.x, c.y - r - 6.dp.toPx()), Offset(c.x, c.y - r + 6.dp.toPx()), 2.5.dp.toPx(), cap = StrokeCap.Round)
+    val rollDeg = rollRad * 180 / PI
+    if (abs(rollDeg) < 0.5) return
+    val col = if (ok) Color(0xFF8BD9A6) else Color(0xFFFFC66D)
+    // Turning the phone counter-clockwise fixes a clockwise roll: a negative (CCW) sweep.
+    val sweep = (-rollDeg * 3).coerceIn(-170.0, 170.0).toFloat()
+    drawArc(col, -90f, sweep, false, topLeft = tl, size = box, style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round))
+    if (ok) return
+    // Arrowhead at the end, along the direction of turn.
+    val end = (-90f + sweep) * (PI / 180).toFloat()
+    val tip = Offset(c.x + r * cos(end), c.y + r * sin(end))
+    val dir = if (sweep < 0) -1f else 1f
+    val tx = -sin(end) * dir
+    val ty = cos(end) * dir
+    val head = 12.dp.toPx()
+    val path = Path().apply {
+        moveTo(tip.x + tx * head * 0.7f, tip.y + ty * head * 0.7f)
+        lineTo(tip.x - tx * head * 0.5f + cos(end) * head * 0.6f, tip.y - ty * head * 0.5f + sin(end) * head * 0.6f)
+        lineTo(tip.x - tx * head * 0.5f - cos(end) * head * 0.6f, tip.y - ty * head * 0.5f - sin(end) * head * 0.6f)
+        close()
+    }
+    drawPath(path, col)
+    val label = measurer.measure("${kotlin.math.round(abs(rollDeg)).toInt()}°", gaugeStyle)
+    val lx = c.x + (r + 16.dp.toPx()) * cos(end) - label.size.width / 2f
+    val ly = c.y + (r + 16.dp.toPx()) * sin(end) - label.size.height / 2f
+    drawText(label, topLeft = Offset(lx, ly))
 }
 
 private fun DrawScope.drawArrow(from: Offset, dx: Float, dy: Float) {

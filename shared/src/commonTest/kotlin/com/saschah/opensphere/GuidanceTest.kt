@@ -55,25 +55,41 @@ class GuidanceTest {
     }
 
     @Test
-    fun firesAfterTheHoldTime() {
+    fun firesAfterATwoSecondCountdown() {
         val s = AutoShutter()
         val q = pose(0.5, 0.3)
         var t = 0L
-        var fired = 0
-        repeat(20) {
+        var firedAt = -1L
+        repeat(250) {
             val g = s.update(t, q, rateRadPerS = 0.5 * DEG, unfilled = targets)
             assertEquals(0, g.nearest?.index)
-            if (g.fire) fired++
+            if (t == 1_000_000_000L) assertEquals(1.0, g.countdownS!!, 1e-9)
+            if (g.fire) {
+                assertEquals(-1L, firedAt, "fires once")
+                firedAt = t
+            }
             t += 10_000_000L
         }
-        assertEquals(1, fired)
+        assertEquals(2_000_000_000L, firedAt)
+    }
+
+    @Test
+    fun aSmallWobbleDuringTheCountdownDoesNotRestartIt() {
+        val s = AutoShutter()
+        // Starts 0.5 deg off, then wanders to 3 deg off (start needs < 2, keeping < 3.5).
+        assertFalse(s.update(0L, pose(0.5, 0.0), 0.0, targets).fire)
+        assertTrue(s.update(1_000_000_000L, pose(3.0, 0.0), 0.0, targets).onTarget)
+        assertTrue(s.update(2_000_000_000L, pose(3.0, 0.0), 0.0, targets).fire)
+        // 4 deg off is too far: the countdown stops.
+        assertFalse(s.update(3_000_000_000L, pose(0.5, 0.0), 0.0, targets).fire)
+        assertNull(s.update(3_500_000_000L, pose(4.0, 0.0), 0.0, targets).countdownS)
     }
 
     @Test
     fun doesNotFireWhileMovingOrOffTarget() {
         val s = AutoShutter()
         var t = 0L
-        repeat(50) {
+        repeat(300) {
             assertFalse(s.update(t, pose(0.0, 0.0), rateRadPerS = 5 * DEG, unfilled = targets).fire)
             assertFalse(s.update(t, pose(3.0, 0.0), rateRadPerS = 0.0, unfilled = targets).fire)
             t += 10_000_000L
@@ -88,7 +104,8 @@ class GuidanceTest {
         assertFalse(s.update(100_000_000L, q, 0.0, targets).fire)
         assertFalse(s.update(110_000_000L, q, 10 * DEG, targets).fire) // a jolt
         assertFalse(s.update(200_000_000L, q, 0.0, targets).fire)
-        assertTrue(s.update(360_000_000L, q, 0.0, targets).fire)
+        assertFalse(s.update(2_100_000_000L, q, 0.0, targets).fire) // the jolt restarted it at 0.2 s
+        assertTrue(s.update(2_200_000_000L, q, 0.0, targets).fire)
     }
 
     @Test
@@ -111,7 +128,7 @@ class GuidanceTest {
         val s = AutoShutter()
         s.busy = true
         var t = 0L
-        repeat(40) {
+        repeat(300) {
             assertFalse(s.update(t, pose(0.0, 0.0), 0.0, targets).fire)
             t += 10_000_000L
         }

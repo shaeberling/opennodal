@@ -110,7 +110,35 @@ class AndroidCameraController(private val context: Context) : CameraController {
             val meta = FrameMeta(result.get(CaptureResult.SENSOR_EXPOSURE_TIME), result.get(CaptureResult.SENSOR_SENSITIVITY), lens)
             synchronized(results) { results[ts] = meta }
             lens?.let { onLiveLens(it) }
+            // How the preview runs: frame interval and how long a frame's metadata
+            // arrives after its exposure started (timestamps are on the realtime clock).
+            val now = android.os.SystemClock.elapsedRealtimeNanos()
+            val prev = lastResultTs
+            lastResultTs = ts
+            if (prev > 0 && ts > prev && ts - prev < 200_000_000L) {
+                intervalNs = if (intervalNs == 0.0) (ts - prev).toDouble() else intervalNs * 0.95 + (ts - prev) * 0.05
+            }
+            val lat = now - ts
+            if (lat in 1..1_000_000_000L) latencyNs = if (latencyNs == 0.0) lat.toDouble() else latencyNs * 0.95 + lat * 0.05
+            fpsRange = result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)?.toString()
+            lastExposureNs = meta.exposureNs
+            lastIso = meta.iso
         }
+    }
+
+    @Volatile private var lastResultTs = 0L
+    @Volatile private var intervalNs = 0.0
+    @Volatile private var latencyNs = 0.0
+    @Volatile private var fpsRange: String? = null
+    @Volatile private var lastExposureNs: Long? = null
+    @Volatile private var lastIso: Int? = null
+    @Volatile private var bound: String = "not bound"
+
+    override fun diagnostics(): String? {
+        if (intervalNs <= 0.0) return null
+        return "preview %.1f fps (AE range %s), sensor to result %.0f ms, exposure %.1f ms ISO %s; %s".format(
+            1e9 / intervalNs, fpsRange, latencyNs / 1e6, (lastExposureNs ?: 0L) / 1e6, lastIso, bound,
+        )
     }
 
     @Composable
@@ -145,44 +173,63 @@ class AndroidCameraController(private val context: Context) : CameraController {
                 Platform.log("Camera", "no back camera")
                 return@addListener
             }
-            val aspect = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
-            val previewBuilder = Preview.Builder()
-                .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build())
-                .setTargetRotation(Surface.ROTATION_0)
-            Camera2Interop.Extender(previewBuilder)
-                .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
-                .setSessionCaptureCallback(captureCallback)
-            val preview = previewBuilder.build()
-            preview.surfaceProvider = view.surfaceProvider
-
             val info = try {
                 p.getCameraInfo(selector)
             } catch (e: Exception) {
                 null
             }
-            val zsl = info?.isZslSupported == true
-            val captureBuilder = ImageCapture.Builder()
-                .setResolutionSelector(
-                    ResolutionSelector.Builder()
-                        .setAspectRatioStrategy(aspect)
-                        .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
-                        .build()
-                )
-                .setTargetRotation(Surface.ROTATION_0)
-                .setJpegQuality(95)
-                .setCaptureMode(if (zsl) ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-            Camera2Interop.Extender(captureBuilder).setSessionCaptureCallback(captureCallback)
-            val ic = captureBuilder.build()
-            try {
-                p.unbindAll()
-                camera = p.bindToLifecycle(owner, selector, preview, ic)
-                imageCapture = ic
-                Platform.log("Camera", "bound; zsl=$zsl")
-                computeSpec()
-            } catch (e: Exception) {
-                Platform.log("Camera", "bind failed: $e")
+            val zslOk = info?.isZslSupported == true
+            // The preview as fast as the phone allows beside a full-size still
+            // stream: at 60 fps a frame reaches the screen in about half the time,
+            // so the image keeps up with the guide dots. A fixed range also keeps
+            // a dim room from dropping the preview to 15 fps (locked exposure
+            // then caps at 1/60 or 1/30 s). Fall back step by step.
+            val attempts = listOf(60 to true, 60 to false, 30 to true, 30 to false, null to true, null to false)
+                .filter { (_, zsl) -> zslOk || !zsl }
+            for ((fps, zsl) in attempts) {
+                if (bindWith(p, owner, selector, view, fps, zsl)) {
+                    computeSpec()
+                    return@addListener
+                }
             }
+            Platform.log("Camera", "bind failed for every configuration")
         }, ContextCompat.getMainExecutor(context))
+    }
+
+    private fun bindWith(p: ProcessCameraProvider, owner: LifecycleOwner, selector: CameraSelector, view: PreviewView, fps: Int?, zsl: Boolean): Boolean {
+        val aspect = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+        val previewBuilder = Preview.Builder()
+            .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build())
+            .setTargetRotation(Surface.ROTATION_0)
+        if (fps != null) previewBuilder.setTargetFrameRate(android.util.Range(fps, fps))
+        Camera2Interop.Extender(previewBuilder)
+            .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+            .setSessionCaptureCallback(captureCallback)
+        val preview = previewBuilder.build()
+        preview.surfaceProvider = view.surfaceProvider
+        val captureBuilder = ImageCapture.Builder()
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(aspect)
+                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                    .build()
+            )
+            .setTargetRotation(Surface.ROTATION_0)
+            .setJpegQuality(95)
+            .setCaptureMode(if (zsl) ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+        Camera2Interop.Extender(captureBuilder).setSessionCaptureCallback(captureCallback)
+        val ic = captureBuilder.build()
+        return try {
+            p.unbindAll()
+            camera = p.bindToLifecycle(owner, selector, preview, ic)
+            imageCapture = ic
+            bound = "bound at ${fps?.let { "$it fps" } ?: "the default frame rate"}, zsl=$zsl"
+            Platform.log("Camera", bound)
+            true
+        } catch (e: Exception) {
+            Platform.log("Camera", "bind at fps=$fps zsl=$zsl failed: $e")
+            false
+        }
     }
 
     private fun computeSpec() {
@@ -273,6 +320,17 @@ class AndroidCameraController(private val context: Context) : CameraController {
         if (!adaptiveExposure) opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
         withTimeoutOrNull(2000) { Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(opts.build()).await() }
         Platform.log("Camera", "locked focus/AWB" + if (adaptiveExposure) "" else "/AE")
+    }
+
+    override suspend fun unlockForSession() {
+        val cam = camera ?: return
+        withTimeoutOrNull(2000) { cam.cameraControl.cancelFocusAndMetering().await() }
+        val opts = CaptureRequestOptions.Builder()
+            .setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, false)
+            .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, false)
+            .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+        withTimeoutOrNull(2000) { Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(opts.build()).await() }
+        Platform.log("Camera", "unlocked focus/AE/AWB")
     }
 
     override suspend fun capture(path: String): CapturedFrame {

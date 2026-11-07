@@ -84,6 +84,10 @@ interface CameraController {
     fun Preview(modifier: Modifier)
     /** Meter where the camera points, then lock focus, white balance and (unless adaptive) exposure. */
     suspend fun lockForSession(adaptiveExposure: Boolean)
+    /** Back to continuous focus, exposure and white balance (the first frame was undone). */
+    suspend fun unlockForSession() {}
+    /** One line on how the preview runs (frame rate, latency), for the session log; null if unknown. */
+    fun diagnostics(): String? = null
     /** Takes one frame and writes it to [path] as JPEG. */
     suspend fun capture(path: String): CapturedFrame
     fun release()
@@ -111,6 +115,15 @@ expect fun downscaleJpeg(src: String, dst: String, maxDim: Int, quality: Int): B
 expect fun platformDiagnostics(): Map<String, String>
 /** Adds the file to the gallery / photo library; returns null on success or an error message. */
 expect suspend fun saveToGallery(path: String, displayName: String): String?
+
+/** Whether [openInPanoramaViewer] has a system photo-sphere viewer to go to. */
+expect val hasPanoramaViewer: Boolean
+
+/**
+ * Opens a panorama in the platform's photo-sphere viewer (on Android this saves
+ * it to the photo library as [displayName] first); returns what happened.
+ */
+expect suspend fun openInPanoramaViewer(path: String, displayName: String): String
 
 /** Keeps the app working while a long job runs (Android foreground service, iOS background task). */
 expect fun beginBackgroundWork(title: String): BackgroundWork
