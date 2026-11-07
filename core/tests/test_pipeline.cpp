@@ -141,3 +141,30 @@ TEST(frames_without_rotation_keep_the_focal_length) {
   CHECK(std::abs((double)r["intrinsics"]["focal_px"] / (double)r["intrinsics"]["focal_px_initial"] - 1) < 0.02);
   std::filesystem::remove_all(dir);
 }
+
+#include "seams.h"
+
+// Two frames whose eroded footprints share a single canvas pixel: the
+// graph-cut band is that pixel alone, with no edges between band pixels.
+// OpenCV's GCGraph::maxFlow asserts on an edgeless graph (seen on a phone:
+// "!edges.empty() in function 'maxFlow'").
+TEST(seams_survive_a_one_pixel_overlap) {
+  os::Canvas c = os::Canvas::cap(true, 64, 0.7);
+  auto frame = [](cv::Rect roi, cv::Rect covered, float dist) {
+    os::Warped w;
+    w.fp.roi = roi;
+    w.img = cv::Mat(roi.size(), CV_32FC3, cv::Scalar(0.3f, 0.4f, 0.5f));
+    w.mask = cv::Mat::zeros(roi.size(), CV_8U);
+    w.mask(covered - roi.tl()).setTo(255);
+    w.edgeDist = cv::Mat(roi.size(), CV_32F, cv::Scalar(dist));
+    return w;
+  };
+  // A: columns 0..32, every row. Eroded: columns 1..31.
+  os::Warped a = frame({0, 0, 33, 64}, {0, 0, 33, 64}, 10.f);
+  // B: columns 30..63, rows 10..12 only. Eroded: row 11, columns 31..62.
+  os::Warped b = frame({30, 0, 34, 64}, {30, 10, 34, 3}, 5.f);
+  cv::Mat labels = os::findSeams({&a, &b}, c, true);
+  CHECK(labels.at<uint16_t>(11, 20) == 0);
+  CHECK(labels.at<uint16_t>(11, 40) == 1);
+  CHECK(labels.at<uint16_t>(11, 31) == 0 || labels.at<uint16_t>(11, 31) == 1);
+}

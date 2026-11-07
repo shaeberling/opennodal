@@ -218,6 +218,10 @@ cv::Mat findSeams(const std::vector<const Warped*>& frames, const Canvas& c, boo
     cv::detail::GCGraph<float> g((unsigned)band.size(), (unsigned)band.size() * 4);
     for (size_t k = 0; k < band.size(); ++k) g.addVtx();
     const float eps = 1e-3f;
+    // Terminal weights kept: a band of isolated pixels (two frames sharing a
+    // sliver) has no edges, and GCGraph::maxFlow asserts on an edgeless graph.
+    std::vector<std::pair<float, float>> term(band.size());
+    size_t edges = 0;
     for (size_t k = 0; k < band.size(); ++k) {
       const cv::Point p = band[k];
       float src = 0, snk = 0;
@@ -229,6 +233,7 @@ cv::Mat findSeams(const std::vector<const Warped*>& frames, const Canvas& c, boo
           if (dir == 0 || dir == 2) {  // each undirected edge once
             float w = 0.5f * (D[k] + D[id]) + eps;
             g.addEdges((int)k, id, w, w);
+            ++edges;
           }
           continue;
         }
@@ -240,10 +245,13 @@ cv::Mat findSeams(const std::vector<const Warped*>& frames, const Canvas& c, boo
         else if (o == j || !A.at(nx, ny, W, wrap, lx, ly)) snk += w * 4;
       }
       g.addTermWeights((int)k, src, snk);
+      term[k] = {src, snk};
     }
-    g.maxFlow();
+    if (edges > 0) g.maxFlow();
     for (size_t k = 0; k < band.size(); ++k) {
-      labels.at<uint16_t>(band[k].y, band[k].x) = (uint16_t)(g.inSourceSegment((int)k) ? i : j);
+      uint16_t& l = labels.at<uint16_t>(band[k].y, band[k].x);
+      if (edges > 0) l = (uint16_t)(g.inSourceSegment((int)k) ? i : j);
+      else if (term[k].first != term[k].second) l = (uint16_t)(term[k].first > term[k].second ? i : j);
       bandId.at<int>(band[k].y, band[k].x) = -1;
     }
   }
