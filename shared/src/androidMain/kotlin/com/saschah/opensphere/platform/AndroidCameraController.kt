@@ -67,7 +67,31 @@ class AndroidCameraController(private val context: Context) : CameraController {
     private var imageCapture: ImageCapture? = null
     private val executor = Executors.newSingleThreadExecutor()
 
-    private data class FrameMeta(val exposureNs: Long?, val iso: Int?)
+    private data class FrameMeta(val exposureNs: Long?, val iso: Int?, val lens: LensState?)
+
+    /**
+     * The lens as one capture result reports it. The intrinsics follow focus
+     * (and whatever the HAL's distortion correction does to the field of view):
+     * on a Pixel 11 Pro XL the static LENS_INTRINSIC_CALIBRATION said 2857 px
+     * while the frames were 3067 px at 1.5 m and 3249 px at 12 cm.
+     */
+    private data class LensState(
+        val fx: Float,
+        val focusDiopters: Float?,
+        val crop: android.graphics.Rect?,
+        val distortionCorrection: Int?,
+        val distortion: FloatArray?,
+    ) {
+        override fun toString(): String =
+            "fx=$fx (active array) focus=${focusDiopters?.let { "$it D" }} crop=${crop?.flattenToString()} " +
+                "correction=${when (distortionCorrection) { 0 -> "off"; 1 -> "fast"; 2 -> "hq"; else -> distortionCorrection }} " +
+                "distortion=${distortion?.joinToString(",")}"
+    }
+
+    /** Output buffer of the still stream (sensor orientation) and the static spec, set in computeSpec. */
+    @Volatile private var stillBuffer: Size? = null
+    @Volatile private var staticSpec: CameraSpec? = null
+    @Volatile private var activeArray: android.graphics.Rect? = null
     private val results = object : LinkedHashMap<Long, FrameMeta>(256, 0.75f, false) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, FrameMeta>?) = size > 240
     }
@@ -75,8 +99,17 @@ class AndroidCameraController(private val context: Context) : CameraController {
     private val captureCallback = object : CameraCaptureSession.CaptureCallback() {
         override fun onCaptureCompleted(session: CameraCaptureSession, request: CaptureRequest, result: TotalCaptureResult) {
             val ts = result.get(CaptureResult.SENSOR_TIMESTAMP) ?: return
-            val meta = FrameMeta(result.get(CaptureResult.SENSOR_EXPOSURE_TIME), result.get(CaptureResult.SENSOR_SENSITIVITY))
+            val lens = if (Build.VERSION.SDK_INT >= 28) {
+                result.get(CaptureResult.LENS_INTRINSIC_CALIBRATION)?.takeIf { it.size >= 2 && it[0] > 0 }?.let { k ->
+                    LensState(
+                        k[0], result.get(CaptureResult.LENS_FOCUS_DISTANCE), result.get(CaptureResult.SCALER_CROP_REGION),
+                        result.get(CaptureResult.DISTORTION_CORRECTION_MODE), result.get(CaptureResult.LENS_DISTORTION),
+                    )
+                }
+            } else null
+            val meta = FrameMeta(result.get(CaptureResult.SENSOR_EXPOSURE_TIME), result.get(CaptureResult.SENSOR_SENSITIVITY), lens)
             synchronized(results) { results[ts] = meta }
+            lens?.let { onLiveLens(it) }
         }
     }
 
@@ -194,8 +227,36 @@ class AndroidCameraController(private val context: Context) : CameraController {
             CameraCharacteristics.SENSOR_INFO_TIMESTAMP_SOURCE_REALTIME -> "realtime"
             else -> "unknown"
         }
-        Platform.log("Camera", "spec ${portraitW}x$portraitH f=$f ($source) hfov=${Math.toDegrees(k.hfovRad)} ts=$ts")
-        specState.value = CameraSpec(k, focalMm, focal35, source, ts)
+        Platform.log("Camera", "static spec ${portraitW}x$portraitH f=$f ($source) hfov=${Math.toDegrees(k.hfovRad)} ts=$ts")
+        stillBuffer = buffer
+        activeArray = active
+        staticSpec = CameraSpec(k, focalMm, focal35, source, ts)
+        // The preview's capture results carry the live focal length within a
+        // frame or two; only without them does the static calibration stand.
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            if (specState.value == null) specState.value = staticSpec
+        }, 1500)
+    }
+
+    /** Focal length in still-frame pixels for a capture result's lens state. */
+    private fun outputFocal(l: LensState): Double? {
+        val out = stillBuffer ?: return null
+        val crop = l.crop ?: activeArray ?: return null
+        if (crop.width() <= 0 || crop.height() <= 0) return null
+        // A stream shows the largest centred part of the crop region with its own aspect, scaled.
+        val s = maxOf(out.width.toDouble() / crop.width(), out.height.toDouble() / crop.height())
+        return l.fx * s
+    }
+
+    private fun onLiveLens(l: LensState) {
+        val base = staticSpec ?: return
+        val f = outputFocal(l) ?: return
+        val cur = specState.value
+        if (cur != null && cur.intrinsicsSource == LIVE && abs(cur.intrinsics.focalPx / f - 1) < 0.002) return
+        if (cur == null || cur.intrinsicsSource != LIVE) {
+            Platform.log("Camera", "live focal $f px (static ${base.intrinsics.focalPx}); $l")
+        }
+        specState.value = base.copy(intrinsics = base.intrinsics.copy(focalPx = f), intrinsicsSource = LIVE)
     }
 
     override suspend fun lockForSession(adaptiveExposure: Boolean) {
@@ -229,7 +290,10 @@ class AndroidCameraController(private val context: Context) : CameraController {
                             results[ts] ?: results.entries.minByOrNull { abs(it.key - ts) }?.takeIf { abs(it.key - ts) < 20_000_000L }?.value
                         }
                         val exp = meta?.exposureNs
-                        CapturedFrame(ts + (exp ?: 0L) / 2, exp?.let { it / 1e9 }, meta?.iso?.toDouble())
+                        CapturedFrame(
+                            ts + (exp ?: 0L) / 2, exp?.let { it / 1e9 }, meta?.iso?.toDouble(),
+                            focalPx = meta?.lens?.let { outputFocal(it) }, lens = meta?.lens?.toString(),
+                        )
                     } catch (e: Exception) {
                         CapturedFrame(ts, error = e.toString())
                     } finally {
@@ -243,6 +307,10 @@ class AndroidCameraController(private val context: Context) : CameraController {
                 }
             })
         }
+    }
+
+    private companion object {
+        const val LIVE = "capture_result"
     }
 
     override fun release() {

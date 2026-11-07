@@ -68,6 +68,10 @@ data class CapturedFrame(
     val exposureS: Double? = null,
     val iso: Double? = null,
     val error: String? = null,
+    /** Focal length of this frame in its own pixels, from the camera's per-frame calibration (follows focus). */
+    val focalPx: Double? = null,
+    /** The lens state the camera reported for this frame, for the log. */
+    val lens: String? = null,
 ) {
     val ok: Boolean get() = error == null
 }

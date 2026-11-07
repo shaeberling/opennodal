@@ -81,7 +81,7 @@ class CaptureSession(
     val drift = YawDrift()
     /** Frames of this run registered by the images: frame index -> world_from_device. */
     private val vision = HashMap<Int, Quaternion>()
-    private val shutter = AutoShutter().apply { rateAllowanceRadPerS = UNKNOWN_DRIFT_ALLOWANCE }
+    private val shutter = AutoShutter()
     private val sessionLock = Mutex()
 
     private val state = MutableStateFlow(CaptureUiState())
@@ -196,7 +196,6 @@ class CaptureSession(
         val qc = drift.correct(s.tNs, s.q)
         corrected.add(OrientationSample(s.tNs, qc))
         val rate = corrected.angularRate() ?: 0.0
-        shutter.rateAllowanceRadPerS = if (drift.rateRadPerS == null) UNKNOWN_DRIFT_ALLOWANCE else 0.0
         val g = shutter.update(s.tNs, qc, rate, unfilled())
         state.value = state.value.copy(guide = g, orientation = qc)
         if (g.fire && g.nearest != null) {
@@ -249,7 +248,8 @@ class CaptureSession(
                     "q=${q.toArray().joinToString(",") { it.toFloat().toString() }}" +
                     (if (interpolated == null) " (orientation NOT interpolated: latest sample)" else "") +
                     " yaw correction ${drift.yawError(shot.tNs).deg()} deg, off target ${aim?.deg()} deg" +
-                    ", latency ${(Platform.nowNs() - shot.tNs) / 1_000_000} ms",
+                    ", latency ${(Platform.nowNs() - shot.tNs) / 1_000_000} ms" +
+                    (shot.lens?.let { "; lens $it" } ?: ""),
             )
             val frame = SessionFrame(
                 file = rel, target = target, tNs = shot.tNs, q = q.toArray().toList(),
@@ -258,7 +258,16 @@ class CaptureSession(
             )
             sessionLock.withLock {
                 val latest = info ?: return
+                // The first frame's own focal length (focus is locked from here
+                // on) is the session's: the static calibration can be 7 % off.
+                val cam0 = latest.session.camera
+                val focal = shot.focalPx
+                val cam = if (latest.session.frames.isEmpty() && focal != null && kotlin.math.abs(focal / cam0.focalPx - 1) > 0.001) {
+                    log("Capture", "session focal ${cam0.focalPx} -> $focal px (this frame's capture result)")
+                    cam0.copy(focalPx = focal, intrinsicsSource = "capture_result")
+                } else cam0
                 val s = latest.session.copy(
+                    camera = cam,
                     frames = latest.session.frames + frame,
                     northHeadingOfYDeg = latest.session.northHeadingOfYDeg ?: orientationSource.northHeadingOfYDeg,
                 )
@@ -307,28 +316,38 @@ class CaptureSession(
         val frames = info?.session?.frames ?: return
         val predicted = drift.correct(tNs, raw)
         val axis = com.saschah.opensphere.math.opticalAxis(predicted)
-        val known = drift.rateRadPerS != null
+        val sigmaDeg = (drift.sigmaRad(tNs) ?: 0.0) * 180 / kotlin.math.PI
         val near = vision.entries
             .map { it to com.saschah.opensphere.math.angleBetween(axis, com.saschah.opensphere.math.opticalAxis(it.value)) }
             .filter { it.second < 1.2 * maxOf(cam.focalPx.let { f -> 2 * kotlin.math.atan(cam.imageHeight / 2.0 / f) }, 0.5) }
             .sortedBy { it.second }
             .take(3)
-        for ((entry, _) in near) {
+        for ((entry, sep) in near) {
             val (j, qj) = entry
             val other = frames.getOrNull(j) ?: continue
-            val dt = kotlin.math.abs(tNs - (other.tNs ?: tNs)) / 1e9
-            // Until the drift rate is known, the prediction can be off by the drift since frame j.
-            val windowDeg = if (known) 6.0 else (8.0 + UNKNOWN_DRIFT_DEG_PER_S * dt).coerceAtMost(40.0)
+            // The prediction can be off by the drift model's uncertainty, plus a
+            // few percent of the turn since frame j (gyro scale error).
+            val sepDeg = sep * 180 / kotlin.math.PI
+            val windowDeg = (4.0 + 3 * sigmaDeg + 0.06 * sepDeg).coerceIn(6.0, 30.0)
+            var usedWindow = windowDeg
             val r = core.registerPair(
                 (dir / other.file).toString(), qj, path, predicted,
                 cam.imageWidth, cam.imageHeight, cam.focalPx, windowDeg,
-            ) ?: continue
+            ) ?: run {
+                // Once more with a wide search before giving up on this pair.
+                usedWindow = (windowDeg * 2.5).coerceAtMost(30.0)
+                if (usedWindow <= windowDeg) null
+                else core.registerPair(
+                    (dir / other.file).toString(), qj, path, predicted,
+                    cam.imageWidth, cam.imageHeight, cam.focalPx, usedWindow,
+                )
+            } ?: continue
             vision[index] = r.q
             drift.observe(tNs, raw, r.q)
             log(
-                "Drift", "frame ${index + 1} vs ${j + 1}: ${r.inliers} inliers (window $windowDeg deg), " +
+                "Drift", "frame ${index + 1} vs ${j + 1}: ${r.inliers} inliers (window ${usedWindow.toFloat()} deg), " +
                     "predicted off by ${com.saschah.opensphere.math.angleBetween(axis, com.saschah.opensphere.math.opticalAxis(r.q)).deg()} deg; " +
-                    "yaw drift ${drift.yawError(tNs).deg()} deg, rate ${drift.rateRadPerS?.deg(3)} deg/s",
+                    "yaw error ${drift.yawError(tNs).deg()} deg ± ${drift.sigmaRad(tNs)?.deg()}, rate ${drift.rateRadPerS?.deg(3)} deg/s",
             )
             // Re-place it on the overlay where the images put it.
             val spec = camera.spec.value ?: return
@@ -347,12 +366,6 @@ class CaptureSession(
         val path = info?.dir?.div(f.file)?.toString()
         val thumb = path?.let { decodeImageFile(it, 256) }
         return PlacedFrame(index, f.target, worldFromCamera(q), spec.intrinsics, thumb)
-    }
-
-    companion object {
-        /** What a drifting gyro may look like before two frames have measured it. */
-        const val UNKNOWN_DRIFT_DEG_PER_S = 6.0
-        val UNKNOWN_DRIFT_ALLOWANCE = 5.0 * com.saschah.opensphere.math.DEG
     }
 
     fun close() {

@@ -17,6 +17,7 @@ be re-stitched at any time and resumed by appending frames.
   alignment.json      written by os_stitch: rotations, intrinsics, gains for these frames
   log.txt             the app's log of this session: camera spec, every frame, drift, stitch stages
   sensors.csv         raw motion sensors during capture (Android): sensor,t_ns,v0..v5,accuracy;
+                      `fused` rows are the app's own orientation (w,x,y,z), `game` the platform's, for comparison;
                       a continued capture writes sensors-<first new frame>.csv
   view/               the viewer's cube faces (full_px.jpg …, preview_px.jpg …) and `version`;
                       faces of another version are deleted and made again
@@ -48,7 +49,7 @@ portrait**: the top of the image is the top of the phone (device +Y). `camera.im
 
 | Frame | Axes | Notes |
 | --- | --- | --- |
-| World | X, Y horizontal, Z up; right-handed | yaw is arbitrary: Android `GAME_ROTATION_VECTOR`, iOS `.xArbitraryCorrectedZVertical`; gravity is −Z |
+| World | X, Y horizontal, Z up; right-handed | yaw is arbitrary: Android our own gyro + accelerometer fusion (`GyroFusion`, yaw 0 where the camera pointed at start), iOS `.xArbitraryCorrectedZVertical`; gravity is −Z |
 | Device | X right, Y up (top of phone), Z out of the screen | the Android and iOS sensor convention, natural portrait |
 | Camera | x right, y down, z forward (OpenCV) | back camera: camera = device (X, −Y, −Z) |
 
@@ -91,7 +92,7 @@ Face pixel `(i, j)` of an `N × N` face, `s = 2(i + 0.5)/N − 1`, `t = 2(j + 0.
     "image_width": 3000, "image_height": 4000,
     "focal_px": 3105.2,
     "cx": 1500.0, "cy": 2000.0,
-    "intrinsics_source": "lens_intrinsic_calibration",
+    "intrinsics_source": "capture_result",
     "focal_mm": 6.9, "focal_35mm": 26
   },
   "plan": { "hfov_deg": 54.0, "vfov_deg": 69.0, "overlap": 0.3, "zenith_shots": 1, "nadir_shots": 1 },
@@ -111,6 +112,11 @@ Face pixel `(i, j)` of an `N × N` face, `s = 2(i + 0.5)/N − 1`, `t = 2(j + 0.
   ]
 }
 ```
+
+`camera.focal_px` on Android is the first frame's own `LENS_INTRINSIC_CALIBRATION` from its capture
+result (`intrinsics_source: capture_result`), scaled to the frame: it follows focus, and on a Pixel 11
+Pro XL the static characteristic (`lens_intrinsic_calibration`, 2857 px) was 2–14 % short of the
+per-frame values (2920 px focused far, 3249 px at 12 cm). The static value is only the fallback.
 
 | Field | Required | Meaning |
 | --- | --- | --- |

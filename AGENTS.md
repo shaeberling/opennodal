@@ -87,8 +87,16 @@ the 8192-wide stitch, the viewer, and a save to the gallery.
   starts as `mediaProcessing` (API 35+) or `dataSync`, both declared in the manifest.
 - **"iPhone Duo" has two displays.** `simctl io screenshot` without `--display=1` saves black.
 - **The emulator's pose cannot be set from the console.** `adb emu sensor set` overrides one
-  sensor's value without moving the physical model, so GAME_ROTATION_VECTOR stays put; the
+  sensor's value without moving the physical model, so the gyro stays still; the
   simulated camera (or the *Shoot* button) is how to capture there.
+- **Android's GAME_ROTATION_VECTOR is not used, on purpose.** On Pixels it is AOSP's software fusion:
+  it integrates the uncalibrated gyro without estimating the bias (yaw drifts at the raw bias), and
+  whenever anything has the magnetometer on, compass readings leak into it, so its yaw slides 30–46°
+  in the first seconds on a still phone. `GyroFusion` integrates the calibrated `TYPE_GYROSCOPE`
+  (0.01° in 111 s on the same phone) and levels with the accelerometer. `sensors.csv` logs both.
+- **Static camera intrinsics are not the frames'.** `LENS_INTRINSIC_CALIBRATION` from the
+  characteristics was 2–14 % short of the per-frame capture-result value, which follows focus; a
+  wrong focal biases every live registration and makes the overlay swim. Use the capture result.
 - **iOS needs `NSMotionUsageDescription`** or the system ends the app on the first CoreMotion
   reading, and `CADisableMinimumFrameDurationOnPhone` or Compose throws at start-up. The window is
   made by `SceneDelegate` (iOS 27 SDK traps without scene lifecycle).
