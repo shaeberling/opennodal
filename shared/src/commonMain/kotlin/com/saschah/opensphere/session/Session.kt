@@ -95,6 +95,8 @@ val SessionJson = Json {
 data class StitchReport(
     val ok: Boolean = false,
     val error: String? = null,
+    /** What stitched it, e.g. "OpenSphere 0.1.3 (da2b32b)". */
+    val software: String? = null,
     val output: ReportOutput? = null,
     val intrinsics: ReportIntrinsics? = null,
     val frames: List<ReportFrame> = emptyList(),

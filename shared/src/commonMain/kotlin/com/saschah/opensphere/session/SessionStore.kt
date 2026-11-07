@@ -85,6 +85,27 @@ class SessionStore(val root: Path, private val fs: FileSystem = FileSystem.SYSTE
     fun ensureDir(path: Path) = fs.createDirectories(path)
 
     /**
+     * What stitched the session's panorama, e.g. "OpenSphere 0.1.3 (da2b32b)": report.json's
+     * `software`, or for stitches older than that field the panorama's own XMP
+     * (GPano:StitchingSoftware). Null when there is no panorama.
+     */
+    fun stitchedWith(info: SessionInfo): String? {
+        val panos = listOf(info.panoPath, info.previewPath).filter { fs.exists(it) }
+        if (panos.isEmpty()) return null
+        try {
+            readText(info.reportPath)?.let { StitchReport.parse(it)?.software }?.let { return it }
+            for (p in panos) {
+                val n = minOf(fs.metadata(p).size ?: 0L, 256L * 1024)
+                val head = fs.read(p) { readByteString(n) }.utf8()
+                STITCHING_SOFTWARE.find(head)?.let { return it.groupValues[1] }
+            }
+        } catch (e: Exception) {
+            // Unreadable: say nothing rather than something wrong.
+        }
+        return null
+    }
+
+    /**
      * Creates `view/` and drops cube faces made by an older conversion, so the
      * viewer makes them again. Bump [VIEW_VERSION] when the faces change.
      */
@@ -105,6 +126,7 @@ class SessionStore(val root: Path, private val fs: FileSystem = FileSystem.SYSTE
     companion object {
         fun frameName(n: Int) = "frames/" + n.toString().padStart(4, '0') + ".jpg"
         fun pathOf(s: String) = s.toPath()
+        private val STITCHING_SOFTWARE = Regex("<GPano:StitchingSoftware>([^<]*)</GPano:StitchingSoftware>")
 
         /** 2: a partial sphere is placed by its GPano crop, not stretched over the whole sphere. */
         const val VIEW_VERSION = "2"

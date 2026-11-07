@@ -29,8 +29,11 @@ flow), delete `third_party/opencv/*/.done` and run it again.
 ## The version number
 
 Set it in `gradle.properties` (`opensphereVersionName`, `opensphereVersionCode`) and nowhere
-else. Android's manifest reads it, `:shared:generateBuildVersion` writes `BuildVersion.kt`, and an
-Xcode build phase stamps a copy of `iosApp/OpenSphere/Info.plist` from it.
+else. Android's manifest reads it, `:shared:generateBuildVersion` writes `BuildVersion.kt` (with
+the git commit, `+` when the tree has changes: `APP_VERSION` is "0.1.3 (da2b32b)"), the core's
+CMake reads it for `os_version()`, and an Xcode build phase stamps a copy of
+`iosApp/OpenSphere/Info.plist` from it. Until launch every build handed out bumps the patch
+number (0.1.X). Captures record `APP_VERSION` as `app_version`; stitches as `software`.
 
 ## Building and checking
 

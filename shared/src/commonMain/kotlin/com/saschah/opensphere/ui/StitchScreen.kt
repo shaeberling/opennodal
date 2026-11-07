@@ -86,6 +86,7 @@ fun StitchScreen(graph: AppGraph, nav: Navigator, sessionId: String, visit: Long
         val report = st?.report
         if (report != null) {
             val flagged = report.frames.filter { it.flagged }
+            report.software?.let { Text("Stitched with $it", style = MaterialTheme.typography.bodySmall) }
             report.intrinsics?.focalPx?.let { Text("Recovered focal length: ${it.toInt()} px", style = MaterialTheme.typography.bodySmall) }
             if (report.timingsMs.isNotEmpty()) {
                 Text("Timings: " + report.timingsMs.entries.joinToString { "${it.key} ${it.value.toInt()} ms" },

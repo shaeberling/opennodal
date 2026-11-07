@@ -89,7 +89,7 @@ Face pixel `(i, j)` of an `N × N` face, `s = 2(i + 0.5)/N − 1`, `t = 2(j + 0.
   "id": "20261105-235000",
   "created": "2026-11-05T23:50:00Z",
   "device": { "platform": "android", "make": "Google", "model": "Pixel 9", "simulated": false },
-  "app_version": "0.1.0",
+  "app_version": "0.1.3 (da2b32b)",
   "camera": {
     "image_width": 3000, "image_height": 4000,
     "focal_px": 3105.2,
@@ -144,6 +144,7 @@ Written by `os_stitch` (also returned in its buffer):
 ```json
 {
   "ok": true,
+  "software": "OpenSphere 0.1.3 (da2b32b)", "core_version": "0.1.3",
   "output": { "width": 8192, "height": 4096, "cropped_top": 0, "cropped_height": 4096 },
   "intrinsics": { "focal_px": 3101.7, "k1": -0.012, "k2": 0.003 },
   "frames": [ { "index": 0, "target": 8, "matches": 812, "flow_matches": 140, "rms_deg": 0.04, "rms_px": 1.1,
@@ -157,6 +158,11 @@ Written by `os_stitch` (also returned in its buffer):
   "timings_ms": { "register": 2100, "align": 180, "photometric": 400, "seams": 900, "blend": 5200, "write": 700 }
 }
 ```
+
+`software` is what stitched it (the app's version and the commit it was built from, "+" for a
+build with uncommitted changes); the panorama carries the same as EXIF `Software` and XMP
+`GPano:StitchingSoftware`, and the app that took the photos (session.json `app_version`) as
+`GPano:CaptureSoftware`. The app shows it on Home, the stitch screen and the viewer.
 
 `matches` counts a frame's feature matches, `flow_matches` the optical-flow correspondences that
 tied it to frames features could not (`rms_*` is from the features where there are any).

@@ -73,7 +73,14 @@ target_include_directories(opensphere_core
   PUBLIC include
   PRIVATE src ${OPENSPHERE_ROOT}/third_party/eigen ${OPENSPHERE_ROOT}/third_party/nlohmann)
 target_link_libraries(opensphere_core PUBLIC ${OpenCV_LIBS})
-target_compile_definitions(opensphere_core PRIVATE EIGEN_MPL2_ONLY OPENSPHERE_VERSION="0.1.0")
+# The version lives in gradle.properties alone (see AGENTS.md); the core says the same.
+file(STRINGS "${OPENSPHERE_ROOT}/gradle.properties" _os_version REGEX "^opensphereVersionName=")
+string(REGEX REPLACE "^opensphereVersionName=" "" _os_version "${_os_version}")
+if(NOT _os_version)
+  set(_os_version "0.0.0")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${OPENSPHERE_ROOT}/gradle.properties")
+target_compile_definitions(opensphere_core PRIVATE EIGEN_MPL2_ONLY OPENSPHERE_VERSION="${_os_version}")
 if(NOT MSVC)
   target_compile_options(opensphere_core PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-enum-enum-conversion)
 endif()

@@ -10,6 +10,7 @@
 #include <string>
 
 #include "geometry.h"
+#include "opensphere/opensphere.h"
 #include "planner.h"
 #include "session.h"
 #include "sim.h"
@@ -66,7 +67,7 @@ int synthesize(const std::string& scenePath, const std::string& outDir, const Sy
   s.make = "OpenSphere";
   s.model = "Synthetic camera";
   s.simulated = true;
-  s.app_version = "0.1.0";
+  s.app_version = std::string(os_version()) + " (synth)";
   s.width = o.width;
   s.height = o.height;
   s.focal_px = f;

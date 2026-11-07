@@ -1,6 +1,6 @@
 package com.saschah.opensphere.stitch
 
-import com.saschah.opensphere.VERSION_NAME
+import com.saschah.opensphere.APP_VERSION
 import com.saschah.opensphere.capture.FramePreparer
 import com.saschah.opensphere.core.OS_ERR_CANCELLED
 import com.saschah.opensphere.core.StitchCore
@@ -95,10 +95,10 @@ object StitchJobs {
         core: StitchCore, store: SessionStore, info: SessionInfo, fullWidth: Int, previewOnly: Boolean,
         notify: (String, Double) -> Unit,
     ) {
-        val software = "OpenSphere $VERSION_NAME"
+        val software = "OpenSphere $APP_VERSION"
         store.prepareViewDir(info)
         val log = SessionLog(info.dir)
-        log.log("Stitch", "start: ${info.session.frames.size} frames, full width $fullWidth" + if (previewOnly) ", preview only" else "")
+        log.log("Stitch", "start: $software, ${info.session.frames.size} frames, full width $fullWidth" + if (previewOnly) ", preview only" else "")
         val stages = StageLog(log)
 
         // 1. Preview.

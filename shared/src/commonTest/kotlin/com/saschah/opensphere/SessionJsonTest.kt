@@ -17,6 +17,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SessionJsonTest {
@@ -86,6 +87,21 @@ class SessionJsonTest {
         fs.write(info.viewDir / "full_px.jpg") { writeUtf8("placed") }
         store.prepareViewDir(info)
         assertTrue(fs.exists(info.viewDir / "full_px.jpg"))
+    }
+
+    @Test
+    fun aStitchSaysWhatMadeIt() {
+        val fs = FakeFileSystem()
+        val store = SessionStore("/data/sessions".toPath(), fs)
+        val info = store.create(session)
+        assertNull(store.stitchedWith(info))
+        // A stitch from before report.json carried it: the panorama's XMP says.
+        fs.write(info.panoPath) {
+            writeUtf8("\u00ff\u00d8 <x:xmpmeta><GPano:StitchingSoftware>OpenSphere 0.1.0</GPano:StitchingSoftware></x:xmpmeta>")
+        }
+        assertEquals("OpenSphere 0.1.0", store.stitchedWith(info))
+        store.writeText(info.reportPath, """{"ok":true,"software":"OpenSphere 0.1.3 (da2b32b)"}""")
+        assertEquals("OpenSphere 0.1.3 (da2b32b)", store.stitchedWith(info))
     }
 
     @Test

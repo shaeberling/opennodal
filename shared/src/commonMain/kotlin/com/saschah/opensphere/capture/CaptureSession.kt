@@ -1,7 +1,7 @@
 package com.saschah.opensphere.capture
 
 import androidx.compose.ui.graphics.ImageBitmap
-import com.saschah.opensphere.VERSION_NAME
+import com.saschah.opensphere.APP_VERSION
 import com.saschah.opensphere.core.PlanTarget
 import com.saschah.opensphere.core.StitchCore
 import com.saschah.opensphere.math.Intrinsics
@@ -169,7 +169,7 @@ class CaptureSession(
             orientationSource.logTo((i.dir / name).toString())
         }
         log(
-            "Capture", "begin: app $VERSION_NAME core ${core.version} on ${Platform.make} ${Platform.model}" +
+            "Capture", "begin: app $APP_VERSION core ${core.version} on ${Platform.make} ${Platform.model}" +
                 (if (camera.isSimulated) " (simulated camera)" else "") +
                 "; frame ${k.width}x${k.height} f=${k.focalPx} c=(${k.cx}, ${k.cy}) from ${spec.intrinsicsSource}" +
                 ", focal ${spec.focalMm} mm (35 mm: ${spec.focal35mm}), timestamps ${spec.timestampSource}" +
@@ -189,7 +189,7 @@ class CaptureSession(
             id = id,
             created = now.substring(0, 19) + "Z",
             device = SessionDevice(Platform.name, Platform.make, Platform.model, camera.isSimulated),
-            appVersion = VERSION_NAME,
+            appVersion = APP_VERSION,
             camera = SessionCamera(
                 imageWidth = k.width, imageHeight = k.height, focalPx = k.focalPx,
                 cx = k.cx, cy = k.cy, intrinsicsSource = spec.intrinsicsSource,

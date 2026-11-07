@@ -38,7 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
-import com.saschah.opensphere.VERSION_NAME
+import com.saschah.opensphere.APP_VERSION
 import com.saschah.opensphere.platform.decodeImageFile
 import com.saschah.opensphere.session.SessionInfo
 import com.saschah.opensphere.session.exists
@@ -82,7 +82,7 @@ fun HomeScreen(graph: AppGraph, nav: Navigator) {
                 }
             }
         }
-        Text("OpenSphere $VERSION_NAME · core ${graph.core.version}", style = MaterialTheme.typography.labelSmall,
+        Text("OpenSphere $APP_VERSION", style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f), modifier = Modifier.padding(top = 8.dp))
     }
 }
@@ -101,6 +101,9 @@ private fun SessionCard(graph: AppGraph, s: SessionInfo, nav: Navigator, onDelet
         }
     }
     val running = StitchJobs.current?.let { it.sessionId == s.id && it.running } == true
+    val stitchedWith by produceState<String?>(null, s.id, hasPano, running) {
+        value = withContext(Dispatchers.Default) { graph.store.stitchedWith(s) }
+    }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Box(
@@ -112,8 +115,12 @@ private fun SessionCard(graph: AppGraph, s: SessionInfo, nav: Navigator, onDelet
             Spacer(Modifier.height(8.dp))
             Text(s.id, style = MaterialTheme.typography.titleSmall)
             val sim = if (s.session.device.simulated) " · simulated" else ""
-            Text("${s.session.frames.size} frames$sim" + if (running) " · stitching" else if (hasPano) " · stitched" else "",
-                style = MaterialTheme.typography.bodySmall)
+            val state = when {
+                running -> " · stitching"
+                hasPano -> " · stitched" + (stitchedWith?.let { " with ${it.removePrefix("OpenSphere ")}" } ?: "")
+                else -> ""
+            }
+            Text("${s.session.frames.size} frames$sim$state", style = MaterialTheme.typography.bodySmall)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { nav.push(Screen.Viewer(s.id)) }, enabled = hasPano) { Text("View") }
                 TextButton(onClick = { nav.push(Screen.Frames(s.id)) }, enabled = s.session.frames.isNotEmpty()) { Text("Photos") }

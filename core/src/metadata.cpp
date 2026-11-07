@@ -48,10 +48,9 @@ std::string buildGPanoXmp(const PanoMetadata& m) {
   };
   tag("ProjectionType", "equirectangular");
   tag("UsePanoramaViewer", "True");
-  if (!m.software.empty()) {
-    tag("CaptureSoftware", m.software);
-    tag("StitchingSoftware", m.software);
-  }
+  if (!m.captureSoftware.empty() || !m.software.empty())
+    tag("CaptureSoftware", m.captureSoftware.empty() ? m.software : m.captureSoftware);
+  if (!m.software.empty()) tag("StitchingSoftware", m.software);
   itag("CroppedAreaImageWidthPixels", m.croppedWidth);
   itag("CroppedAreaImageHeightPixels", m.croppedHeight);
   itag("FullPanoWidthPixels", m.fullWidth);

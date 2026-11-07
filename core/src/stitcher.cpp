@@ -195,6 +195,10 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
                   const ProgressFn& progressFn, std::string& reportJson) {
   json rep;
   rep["ok"] = false;
+  // What stitched this, in every report, failed ones included.
+  const std::string software = o.software ? o.software : std::string("OpenSphere ") + OPENSPHERE_VERSION;
+  rep["software"] = software;
+  rep["core_version"] = OPENSPHERE_VERSION;
   auto fail = [&](int code, const std::string& msg) {
     rep["error"] = msg;
     reportJson = rep.dump();
@@ -1346,7 +1350,8 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     md.croppedHeight = crop.rows;
     md.croppedLeft = left;
     md.croppedTop = top;
-    md.software = o.software ? o.software : std::string("OpenSphere ") + OPENSPHERE_VERSION;
+    md.software = software;
+    if (!S.app_version.empty()) md.captureSoftware = "OpenSphere " + S.app_version;
     md.sourcePhotos = (int)swIdx.size();
     md.exposureLockUsed = S.exposure_lock;
     if (useImu && S.has_heading) {

@@ -73,6 +73,7 @@ fun ViewerScreen(graph: AppGraph, nav: Navigator, sessionId: String, autoSave: B
     val viewVersion = job?.takeIf { it.sessionId == sessionId }?.viewVersion ?: 0
     var faces by remember { mutableStateOf<List<ImageBitmap>?>(null) }
     var label by remember { mutableStateOf("") }
+    var stitchedWith by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
 
@@ -98,6 +99,7 @@ fun ViewerScreen(graph: AppGraph, nav: Navigator, sessionId: String, autoSave: B
             label = loaded.first
             faces = loaded.second
         }
+        stitchedWith = withContext(Dispatchers.Default) { graph.store.stitchedWith(s) }
     }
 
     // The autopilot ends by saving the full-resolution result, so the gallery
@@ -143,7 +145,10 @@ fun ViewerScreen(graph: AppGraph, nav: Navigator, sessionId: String, autoSave: B
                     TextButton(onClick = { nav.push(Screen.Frames(sessionId)) }) { Text("Photos", color = Color.White) }
                 }
                 Spacer(Modifier.weight(1f))
-                if (label.isNotEmpty()) Text(label, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+                if (label.isNotEmpty()) {
+                    Text(listOfNotNull(label, stitchedWith?.removePrefix("OpenSphere ")).joinToString(" · "),
+                        color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
+                }
             }
             Spacer(Modifier.weight(1f))
             status?.let {

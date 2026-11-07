@@ -12,7 +12,8 @@ struct PanoMetadata {
   int croppedWidth = 0, croppedHeight = 0, croppedLeft = 0, croppedTop = 0;
   bool hasHeading = false;
   double poseHeadingDeg = 0;
-  std::string software;            // CaptureSoftware / StitchingSoftware
+  std::string software;            // StitchingSoftware, EXIF Software: what stitched it
+  std::string captureSoftware;     // CaptureSoftware: what took the photos (empty = software)
   int sourcePhotos = 0;
   std::string firstPhotoDate, lastPhotoDate;  // ISO 8601
   bool exposureLockUsed = false;

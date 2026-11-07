@@ -1,6 +1,6 @@
 package com.saschah.opensphere.session
 
-import com.saschah.opensphere.VERSION_NAME
+import com.saschah.opensphere.APP_VERSION
 import com.saschah.opensphere.platform.Platform
 import com.saschah.opensphere.platform.downscaleJpeg
 import com.saschah.opensphere.platform.platformDiagnostics
@@ -100,7 +100,7 @@ object SessionExport {
             val meta = buildJsonObject {
                 put("exported", Clock.System.now().toString())
                 put("kind", kind.suffix)
-                put("app_version", VERSION_NAME)
+                put("app_version", APP_VERSION)
                 put("core_version", coreVersion)
                 put("platform", Platform.name)
                 put("make", Platform.make)

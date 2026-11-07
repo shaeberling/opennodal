@@ -80,21 +80,31 @@ def coreBuilds = iosTargets.collectEntries { name, spec ->
 
 // The version, as a constant the shared code can read; gradle.properties stays
 // the only place it is written.
+// The commit a build was made from, "+" if the tree had changes: two builds with
+// the same version number can still be told apart (in stitched panoramas too).
+def gitCommit = providers.exec {
+    commandLine 'git', '-C', rootDir.absolutePath, 'describe', '--always', '--dirty=+', '--abbrev=7', '--exclude', '*'
+    ignoreExitValue = true
+}.standardOutput.asText.map { it.trim() }
+
 def generateBuildVersion = tasks.register('generateBuildVersion') {
     def outputDir = layout.buildDirectory.dir('generated/version')
     def name = providers.gradleProperty('opensphereVersionName')
     def code = providers.gradleProperty('opensphereVersionCode')
     inputs.property('versionName', name)
     inputs.property('versionCode', code)
+    inputs.property('commit', gitCommit)
     outputs.dir(outputDir)
     doLast {
         def file = outputDir.get().file('com/saschah/opensphere/BuildVersion.kt').asFile
         file.parentFile.mkdirs()
-        file.text = """// Generated from gradle.properties. Do not edit.
+        file.text = """// Generated from gradle.properties and git. Do not edit.
 package com.saschah.opensphere
 
 const val VERSION_NAME = "${name.get()}"
 const val VERSION_CODE = ${code.get()}
+/** Short commit of the build, "+" if the tree had uncommitted changes; empty without git. */
+const val BUILD_COMMIT = "${gitCommit.get()}"
 """
     }
 }
