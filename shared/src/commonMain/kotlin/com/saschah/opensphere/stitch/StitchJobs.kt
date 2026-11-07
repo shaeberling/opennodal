@@ -54,6 +54,21 @@ object StitchJobs {
     val flow: StateFlow<StitchJobState?> = state
     private var job: Job? = null
     private var cancelRequested = false
+    /** The stitch-screen visit that last asked for a stitch (Screen.Stitch.visit). */
+    private var lastVisit: Long? = null
+
+    /**
+     * Starts the stitch a visit to the stitch screen asks for, once per visit: the screen is
+     * composed again whenever the user comes back to it (from the viewer, say), and that must not
+     * stitch again. A visit that finds this session already stitching follows that stitch.
+     */
+    fun startForVisit(
+        visit: Long, core: StitchCore, store: SessionStore, info: SessionInfo, fullWidth: Int, previewOnly: Boolean = false,
+    ) {
+        val starts = visitStarts(lastVisit, visit, state.value, info.id)
+        lastVisit = visit
+        if (starts) start(core, store, info, fullWidth, previewOnly)
+    }
 
     fun start(core: StitchCore, store: SessionStore, info: SessionInfo, fullWidth: Int, previewOnly: Boolean = false) {
         if (state.value?.running == true) return
@@ -152,6 +167,10 @@ object StitchJobs {
         )
     }
 }
+
+/** Whether a stitch-screen [visit] starts a stitch of [sessionId]; see [StitchJobs.startForVisit]. */
+internal fun visitStarts(lastVisit: Long?, visit: Long, current: StitchJobState?, sessionId: String): Boolean =
+    visit != lastVisit && !(current?.running == true && current.sessionId == sessionId)
 
 /** Logs each stage of a stitch once, with how long the previous one took. */
 private class StageLog(private val log: SessionLog) {

@@ -2,7 +2,8 @@ package com.saschah.opensphere.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,8 +31,9 @@ import com.saschah.opensphere.platform.LaunchOptions
 import com.saschah.opensphere.stitch.StitchJobs
 import com.saschah.opensphere.stitch.StitchPhase
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun StitchScreen(graph: AppGraph, nav: Navigator, sessionId: String, launch: LaunchOptions) {
+fun StitchScreen(graph: AppGraph, nav: Navigator, sessionId: String, visit: Long, launch: LaunchOptions) {
     val info = remember(sessionId) { graph.store.load(sessionId) }
     val settings by graph.settings.settings.collectAsState()
     val job by StitchJobs.flow.collectAsState()
@@ -42,11 +44,8 @@ fun StitchScreen(graph: AppGraph, nav: Navigator, sessionId: String, launch: Lau
         }
         return
     }
-    LaunchedEffect(sessionId) {
-        val cur = StitchJobs.current
-        if (cur == null || cur.sessionId != sessionId || !cur.running) {
-            StitchJobs.start(graph.core, graph.store, info, settings.outputWidth, previewOnly = launch.previewOnly)
-        }
+    LaunchedEffect(visit) {
+        StitchJobs.startForVisit(visit, graph.core, graph.store, info, settings.outputWidth, previewOnly = launch.previewOnly)
     }
     val st = job?.takeIf { it.sessionId == sessionId }
     // The autopilot goes on to the viewer by itself once there is something to view.
@@ -72,10 +71,11 @@ fun StitchScreen(graph: AppGraph, nav: Navigator, sessionId: String, launch: Lau
             StitchPhase.FAILED -> Text("Stitching failed: ${st.error}", color = Color(0xFFFF8A80))
             StitchPhase.CANCELLED -> Text("Cancelled.")
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (st != null && st.viewVersion > 0) {
                 Button(onClick = { nav.push(Screen.Viewer(sessionId)) }) { Text("View") }
             }
+            OutlinedButton(onClick = { nav.push(Screen.Frames(sessionId)) }) { Text("Photos") }
             if (st?.running == true) {
                 OutlinedButton(onClick = { StitchJobs.cancel() }) { Text("Cancel") }
             } else if (st?.phase == StitchPhase.FAILED || st?.phase == StitchPhase.CANCELLED) {

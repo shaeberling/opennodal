@@ -116,6 +116,7 @@ private fun SessionCard(graph: AppGraph, s: SessionInfo, nav: Navigator, onDelet
                 style = MaterialTheme.typography.bodySmall)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { nav.push(Screen.Viewer(s.id)) }, enabled = hasPano) { Text("View") }
+                TextButton(onClick = { nav.push(Screen.Frames(s.id)) }, enabled = s.session.frames.isNotEmpty()) { Text("Photos") }
                 TextButton(onClick = { nav.push(Screen.Capture(s.id)) }) { Text("Continue") }
                 TextButton(onClick = { nav.push(Screen.Stitch(s.id)) }, enabled = s.session.frames.size >= 2) { Text("Stitch") }
                 TextButton(onClick = { exporting = true }, enabled = !running) { Text("Export") }

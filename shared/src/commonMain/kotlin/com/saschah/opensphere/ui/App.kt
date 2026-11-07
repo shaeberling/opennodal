@@ -34,9 +34,20 @@ class AppGraph(
 sealed interface Screen {
     data object Home : Screen
     data class Capture(val sessionId: String? = null, val retakeTargets: List<Int>? = null) : Screen
-    data class Stitch(val sessionId: String) : Screen
+    /**
+     * [visit] tells one trip to the stitch screen from another: the visit's stitch starts once, so
+     * coming back from the viewer shows it rather than stitching again.
+     */
+    data class Stitch(val sessionId: String, val visit: Long = nextVisit()) : Screen
     data class Viewer(val sessionId: String) : Screen
+    /** The session's own photos, as the camera took them. */
+    data class Frames(val sessionId: String) : Screen
     data object Settings : Screen
+
+    companion object {
+        private var visits = 0L
+        fun nextVisit(): Long = ++visits
+    }
 }
 
 /** The navigation the screens get. */
@@ -75,8 +86,9 @@ fun OpenSphereApp(launch: LaunchOptions = LaunchOptions()) {
             when (val s = stack.last()) {
                 Screen.Home -> HomeScreen(graph, nav)
                 is Screen.Capture -> CaptureScreen(graph, nav, s, launch)
-                is Screen.Stitch -> StitchScreen(graph, nav, s.sessionId, launch)
+                is Screen.Stitch -> StitchScreen(graph, nav, s.sessionId, s.visit, launch)
                 is Screen.Viewer -> ViewerScreen(graph, nav, s.sessionId, autoSave = launch.autopilot)
+                is Screen.Frames -> FramesScreen(graph, nav, s.sessionId)
                 Screen.Settings -> SettingsScreen(graph, nav)
             }
         }

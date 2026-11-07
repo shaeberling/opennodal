@@ -17,7 +17,7 @@ files, the gallery, keeping a long job alive).
 | `shared/.../core/StitchCore.kt` | the C core as Kotlin sees it; `platformStitchCore()` |
 | `shared/.../session/` | session.json / report.json models (kotlinx.serialization), the on-disk store, `log.txt` (`SessionLog`), *Export* (`SessionExport`, a stored-only `ZipWriter`) |
 | `shared/.../stitch/StitchJobs.kt` | preview stitch, then full resolution, then the viewer's cube faces |
-| `shared/.../ui/` | Home, Capture, Stitch, Viewer, Settings; `Perspective.kt` draws images through homographies |
+| `shared/.../ui/` | Home, Capture, Stitch, Viewer, Photos (`FramesScreen`), Settings; `Perspective.kt` draws images through homographies |
 | `shared/src/androidMain` | JNI binding (`AndroidNativeCore`), CameraX, sensors, MediaStore, foreground service |
 | `shared/src/iosMain` | cinterop binding, AVFoundation, CoreMotion, Photos, background task |
 | `app/src/main/cpp` | `jni.cpp` and the CMake that builds `core/` into `libopensphere_jni.so` |
@@ -55,6 +55,13 @@ The overlay draws each captured frame's thumbnail through the homography
 `view · K · R_curᵀ · R_frame · K⁻¹ · thumb→frame`, so the sphere visibly fills up without GL; the
 viewer draws the six cube faces (`os_equirect_to_cube`) the same way, split into 8 × 8 cells so
 cells behind the eye can be skipped.
+
+A stitch belongs to a visit to the stitch screen (`Screen.Stitch.visit`): the screen starts it
+once, so coming back from the viewer shows the finished stitch instead of stitching again, and
+*Stitch* on Home is a new visit that does. *Photos* (Home, the stitch screen, the viewer) shows the
+session's frames as the camera took them, with the last stitch's misalignment flags, where each
+looked (yaw, pitch) and its exposure; tap for full screen, swipe between them, pinch or double-tap
+to zoom.
 
 *Open in viewer* (Android) asks Google Play services' panorama API for its Photo Sphere viewer
 intent first; Play services 25.26 answers `API_UNAVAILABLE` (the API is a stub now). It then saves

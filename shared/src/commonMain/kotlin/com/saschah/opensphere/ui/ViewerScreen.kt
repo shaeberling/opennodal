@@ -139,6 +139,9 @@ fun ViewerScreen(graph: AppGraph, nav: Navigator, sessionId: String, autoSave: B
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { nav.back() }) { Text("Back", color = Color.White) }
+                if (info != null && info.session.frames.isNotEmpty()) {
+                    TextButton(onClick = { nav.push(Screen.Frames(sessionId)) }) { Text("Photos", color = Color.White) }
+                }
                 Spacer(Modifier.weight(1f))
                 if (label.isNotEmpty()) Text(label, color = Color.White.copy(alpha = 0.7f), style = MaterialTheme.typography.labelSmall)
             }
