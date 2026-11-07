@@ -32,7 +32,7 @@ else()
   set(OPENSPHERE_BUILD_TOOLS ON)
 endif()
 
-set(_cv_components core imgproc imgcodecs features2d flann photo)
+set(_cv_components core imgproc imgcodecs features2d flann photo video)
 if(OPENSPHERE_OPENCV_DIR)
   if(ANDROID)
     set(OpenCV_DIR "${OPENSPHERE_OPENCV_DIR}/sdk/native/jni")
@@ -53,6 +53,7 @@ add_library(opensphere_core STATIC
   src/bundle.cpp
   src/color.cpp
   src/cube.cpp
+  src/deghost.cpp
   src/feature_extractor.cpp
   src/matching.cpp
   src/memory.cpp

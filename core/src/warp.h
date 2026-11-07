@@ -63,6 +63,12 @@ struct WarpParams {
   double vig[3] = {0, 0, 0};   // V(r) = 1 + a r^2 + b r^4 + c r^6, r = 1 at the corner; divided out
   bool cubic = true;
   int edgeFeather = 0;    // pixels: mask erosion at the frame border
+  // Parallax correction (deghost.h): the frame is sampled at canvas pixel p + shift(p).
+  // shift is CV_32FC2 in pixels of the canvas it was computed on, over shiftRoi there
+  // (unwrapped x, as a Footprint); shiftScale is that canvas's pixels per pixel of this one.
+  const cv::Mat* shift = nullptr;
+  cv::Rect shiftRoi;
+  double shiftScale = 1;
 };
 
 struct Warped {

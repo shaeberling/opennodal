@@ -22,7 +22,9 @@ scripts/fetch-testdata.sh             # CC0 test panoramas, incl. the simulated 
 ```
 
 The desktop core links Homebrew's `opencv@4`. Android is arm64-v8a only because that is the only
-Android OpenCV built; add `android-x86_64` to the script and to `abiFilters` together.
+Android OpenCV built; add `android-x86_64` to the script and to `abiFilters` together. The script skips
+a target that has a `.done` marker: after changing its module list (`video` was added for optical
+flow), delete `third_party/opencv/*/.done` and run it again.
 
 ## The version number
 
@@ -83,6 +85,11 @@ the 8192-wide stitch, the viewer, and a save to the gallery.
   without being attached").
 - **NSLog and Kotlin varargs.** `NSLog("%@", kotlinString)` segfaults: Kotlin strings are not
   bridged through C varargs. `Platform.log` passes the escaped message as the format.
+- **Lens distortion folds far rays back in.** `Intrinsics::project` inverts k1/k2 by Newton; far
+  outside the frame the polynomial is not monotonic and Newton lands inside the image, so rays from
+  behind a frame's edge drew ghost rings of it across the polar caps (which warp their whole
+  canvas). `project` now refuses a solution that did not converge or sits where the polynomial
+  turns back.
 - **Homographies keep w positive.** The renderer clips w < 0. `homographyMatrix` scales by a
   positive number only; dividing by h22 (negative for the up cube face) made a whole face vanish.
 - **The camera preview is a SurfaceView** (`PreviewView` PERFORMANCE mode). The TextureView

@@ -17,7 +17,7 @@ scripts/build-opencv.sh all           # OpenCV subset for Android arm64, iOS, iO
 ```
 
 The mobile OpenCV is built from the same 4.13.0 source with only `core imgproc imgcodecs
-features2d flann photo`, JPEG via the bundled libjpeg-turbo, and no OpenCL/IPP/video. It installs to
+features2d flann photo video` (`video` for DIS optical flow), JPEG via the bundled libjpeg-turbo, and no OpenCL/IPP/video. It installs to
 `third_party/opencv/<target>` (≈30 MB per iOS target; the Android archives carry debug info and
 strip at link time). For iOS, CMake also merges the core and those archives into
 `libopensphere_all.a`, the single archive cinterop links.
@@ -68,15 +68,17 @@ them, and `scripts/add-regression-session.py` adds one. See `testdata/regression
 | Stage | What it does | Where |
 | --- | --- | --- |
 | Register | Decode at ~1.2 MP (JPEG DCT scaling), SIFT with RootSIFT descriptors; frames with < 400 keypoints are re-detected at a lower contrast threshold. Two frames at a time: SIFT upsamples 2x internally. Cached per frame as `<frame>.feat`; the app fills that cache with `os_prepare_frame` during capture | `stitcher.cpp`, `features.cpp` |
-| Match | Pairs whose IMU-predicted overlap is > 10 %; guided matching within 8° of the IMU prediction (ratio test among those candidates, mutual check); 2-point rotation RANSAC with MSAC scoring, Kabsch refinement; a looser retry for parallax; unguided fallback rejected if > 15° from the IMU | `matching.cpp`, `rotation_solver.cpp` |
-| Align | Levenberg–Marquardt over rotations, focal, k1, k2, principal point, per-frame focal scale (1 % prior, absorbs focus breathing) and a camera-to-IMU rotation; angular residuals with a Cauchy loss; absolute IMU prior (σ 2°) plus relative priors between consecutive shots (σ 0.5°), so frames with no matches stay where their neighbours put them | `bundle.cpp` |
+| Match | Pairs whose IMU-predicted overlap is > 10 %; guided matching within 8° of the IMU prediction (ratio test among those candidates, mutual check); 2-point rotation RANSAC with MSAC scoring, Kabsch refinement; a looser retry for parallax; unguided fallback rejected if > 15° from the IMU. Once the IMU's drift is measured, pairs that failed are tried again (up to 3 times) against the corrected prediction within 4° | `matching.cpp`, `rotation_solver.cpp` |
+| Align | Levenberg–Marquardt over rotations, focal, k1, k2, principal point, per-frame focal scale (1 % prior, absorbs focus breathing) and a camera-to-IMU rotation; angular residuals with a Cauchy loss, first 16× wider (so matches degrees away still pull) then normal; tilt prior from gravity plus relative priors between consecutive shots (σ 0.5°), so frames with no matches stay where their neighbours put them | `bundle.cpp` |
+| Dense alignment | Every overlap warped to a 2048-wide canvas as aligned so far; DIS optical flow on detail (low frequencies removed: vignetting is not motion), both ways; trusted where both frames have corners and the two directions agree; up to 150 correspondences per pair, kept if one rotation explains them within 1°, for pairs features tied with < 40 matches. One more bundle; what it cannot reconcile (> 1°) is dropped and it settles again. Ties the ground seen from two heights, foliage, blank-ish walls | `deghost.cpp`, `stitcher.cpp` |
 | Level, orient | Rotate so IMU gravity points down; yaw so the first horizon frame is the image centre; heading from `north_heading_of_y_deg` | `stitcher.cpp` |
-| Quality | Per-frame RMS residual; `parallax` flag above 2.5 px at registration scale; `unmatched` for frames placed by the IMU alone | `stitcher.cpp` |
+| Quality | Per-frame RMS residual over feature matches; `parallax` flag above 2.5 px at registration scale and twice the median (or 1.5 px and three times); `unmatched` for frames placed by the IMU alone | `stitcher.cpp` |
 | Photometric | In linear light on a 1024-wide equirect: shared vignetting V(r) = 1 + a r² + b r⁴ + c r⁶ and per-frame per-channel gains, prior towards exposure × ISO | `photometric.cpp` |
 | Seams | 2048-wide canvas: most-interior frame wins, then a graph cut on every boundary (colour + gradient difference, superlinear in disagreement), wrapping at ±180° | `seams.cpp` |
+| Parallax | A handheld phone turns about the wrist or body, not the lens, so near things shift against far ones and no rotation lines both up. On the seam canvas (and each cap's), flow between every two overlapping frames (trusted where there is an edge and both directions agree; the rest filled from trusted neighbours, fading to zero) becomes one displacement per frame, u_a = −Σ_b w_b f_ab with w the seam labels blurred by 4° and faded towards each frame's border: at a seam both move halfway, inside a frame's own region it stays put. The blend warps each frame through it | `deghost.cpp`, `warp.cpp` |
 | Blend | Multi-band, int16 pyramids in an sRGB-like encoding, ROI per frame, push-pull fill beyond each frame, horizontal wrap; normalised from one coverage mask | `blend.cpp` |
 | Caps | Beyond ±50° re-warped, re-seamed and re-blended in a gnomonic projection, cross-faded in over 55–65° | `poles.cpp`, `stitcher.cpp` |
-| Holes | A pole hole confined beyond 60° is inpainted (Telea, in the polar projection); anything larger is cropped as a partial sphere: rows nearly fully covered when the capture goes all the way round, else the bounding box of the coverage; uncovered pixels are black | `poles.cpp`, `stitcher.cpp` |
+| Holes | A pole hole confined beyond 60° is inpainted (Telea, in the polar projection); so are enclosed holes up to ~3° across (corners where neighbouring frames do not quite meet); anything larger is cropped as a partial sphere: rows nearly fully covered when the capture goes all the way round, else the bounding box of the coverage; uncovered pixels are black | `poles.cpp`, `stitcher.cpp` |
 | Write | JPEG q92, EXIF (incl. GPS) and GPano XMP as APP1 segments; `exiftool -validate` is clean | `metadata.cpp` |
 
 ## Measured

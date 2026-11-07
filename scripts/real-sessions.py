@@ -90,6 +90,9 @@ def measure(report: dict, pano: pathlib.Path, work: pathlib.Path, scale: float) 
         "top_pitch_deg": 90 - out["cropped_top"] / H * 180,
         "bottom_pitch_deg": 90 - (out["cropped_top"] + out["cropped_height"]) / H * 180,
         "cube_black": cube_black(pano, work),
+        # How far apart overlapping frames still were before the parallax
+        # correction (mean optical flow over the overlaps, seam-canvas pixels).
+        "seam_flow_px": report.get("deghost", {}).get("main", {}).get("mean_flow_px"),
     }
 
 
@@ -126,6 +129,10 @@ def check(name: str, exp: dict, m: dict, cmp: dict | None, report: dict) -> list
     for k in ["focal_px", "yaw_span_deg", "top_pitch_deg", "bottom_pitch_deg"]:
         if k in e and not within(m[k], e[k]):
             bad.append(f"{k} {m[k]:.1f}, want {e[k]}")
+    if "max_seam_flow_px" in e:
+        v = m.get("seam_flow_px")
+        if v is None or v > e["max_seam_flow_px"]:
+            bad.append(f"seam flow {v} px, want <= {e['max_seam_flow_px']}")
     for face, rng in e.get("cube_black", {}).items():
         if not within(m["cube_black"][face], rng):
             bad.append(f"cube face {face} {m['cube_black'][face]:.2f} black, want {rng}")

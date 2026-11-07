@@ -102,6 +102,15 @@ struct Intrinsics {
         if (std::abs(dg) < 1e-9) break;
         rd -= g / dg;
       }
+      // Far outside the frame the polynomial stops being monotonic and Newton
+      // lands anywhere, folding rays from behind the frame's edge back into the
+      // image: such a ray does not project.
+      {
+        double r2 = rd * rd;
+        double g = rd * (1 + k1 * r2 + k2 * r2 * r2) - ru;
+        double dg = 1 + 3 * k1 * r2 + 5 * k2 * r2 * r2;
+        if (!(rd > 0) || dg <= 0 || std::abs(g) > 1e-6 * (1 + ru)) return false;
+      }
       double sc = rd / ru;
       ux *= sc;
       uy *= sc;

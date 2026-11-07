@@ -25,6 +25,7 @@
 #include "memory.h"
 #include "metadata.h"
 #include "photometric.h"
+#include "deghost.h"
 #include "pipeline.h"
 #include "poles.h"
 #include "rotation_solver.h"
@@ -109,9 +110,11 @@ json alignmentKey(const Session& S, const os_stitch_options& o) {
   for (const auto& f : S.frames) frames.push_back({f.file, f.q.w(), f.q.x(), f.q.y(), f.q.z()});
   // Bump "version" whenever registration or calibration changes: an alignment
   // from an older core is otherwise reused as is (v1: before drift modelling and
-  // the focal-length guard).
-  return {{"version", 2}, {"width", S.width}, {"height", S.height}, {"focal_px", S.focal_px},
+  // the focal-length guard; v2: before failed pairs were retried and flow joined
+  // the bundle).
+  return {{"version", 3}, {"width", S.width}, {"height", S.height}, {"focal_px", S.focal_px},
           {"cx", S.cx}, {"cy", S.cy}, {"imu", o.use_imu_prior != 0}, {"photometric", o.photometric != 0},
+          {"deghost", o.deghost != 0},
           {"recenter_yaw", o.recenter_yaw != 0}, {"frames", frames}};
 }
 
@@ -243,6 +246,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     }
     const cv::Size fullSize(S.width, S.height);
     const bool useImu = o.use_imu_prior != 0;
+    const bool deghostOn = o.deghost != 0 && !getenv("OS_NO_DEGHOST");
     const bool preview = o.preview != 0;
 
     Intrinsics K;
@@ -341,7 +345,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       const double fReg = K.f * regScale;
       const double thr = 2.5 / fReg;  // ~2.5 px at registration scale
       std::vector<PairMatch> pairs;
-      std::set<std::pair<int, int>> tried;
+      std::map<std::pair<int, int>, int> tries;  // how often each pair was matched for
       // Matches a list of pairs; predict(i, j) gives the expected camera-j-from-camera-i
       // rotation, the guided search window and how far a solution may stray from it.
       struct Prediction {
@@ -408,6 +412,12 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
                 }
               }
             }
+            if (getenv("OS_PAIR_LOG")) {
+              std::lock_guard<std::mutex> lk(pairsMutex);
+              fprintf(stderr, "[pair] %2d-%2d overlap %.2f guided %d inliers %d good %d%s\n", i, j,
+                      std::max(predictedOverlap(K, fullSize, pr.R_ji), predictedOverlap(K, fullSize, pr.R_ji.transpose())),
+                      (int)m.size(), (int)rr.inliers.size(), (int)good, pm.guided ? "" : " (global)");
+            }
             if (good) {
               pm.R_ji = rr.R;
               pm.candidates = (int)m.size();
@@ -417,7 +427,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
             }
           }
         });
-        for (auto& p : list) tried.insert(p);
+        for (auto& p : list) ++tries[p];
         std::sort(pairs.begin(), pairs.end(), [](auto& a, auto& b) { return a.i != b.i ? a.i < b.i : a.j < b.j; });
       };
       auto overlapOf = [&](const Mat3& Ri, const Mat3& Rj) {
@@ -543,6 +553,15 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
         std::vector<Mat3> R0(N);
         std::vector<double> s0(N);
         for (int i = 0; i < N; ++i) R0[i] = frames[i].R, s0[i] = frames[i].focalScale;
+        // Coarse to fine: the robust loss treats a match degrees away as an outlier,
+        // so frames the IMU placed that far off (a whole row, with too few feature
+        // matches to its neighbours) would stay there. A wide loss first lets every
+        // verified match pull; the normal one then settles the details.
+        if (!getenv("OS_NO_GNC")) {
+          BundleOptions wide = b;
+          wide.cauchyPx *= 16;
+          bundleAdjust(frames, pairs, K, wide);
+        }
         BundleResult r = bundleAdjust(frames, pairs, K, b);
         if (b.refineFocal && !(std::isfinite(K.f) && K.f > 0.5 * fCamera && K.f < 2.0 * fCamera)) {
           K = K0;
@@ -613,10 +632,15 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
           // With the drift taken out, consecutive shots agree with the IMU again.
           setSequence(deg2rad(0.3) / 3.0);
           updateRays(K);
+          // Pairs not matched yet, including those that failed against the raw IMU:
+          // the prediction is better now and the search window tighter.
+          std::set<std::pair<int, int>> matchedPairs;
+          for (auto& pm : pairs) matchedPairs.insert({pm.i, pm.j});
           std::vector<std::pair<int, int>> more;
           for (int i = 0; i < N; ++i)
             for (int j = i + 1; j < N; ++j)
-              if (!tried.count({i, j}) && overlapOf(frames[i].R, frames[j].R) > 0.10) more.push_back({i, j});
+              if (!matchedPairs.count({i, j}) && tries[{i, j}] < 3 && overlapOf(frames[i].R, frames[j].R) > 0.10)
+                more.push_back({i, j});
           size_t had = pairs.size();
           if (!more.empty()) {
             matchPairs(more, [&](int i, int j) {
@@ -657,6 +681,135 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
           removed += before - v.size();
         }
         if (removed > 0) br = runBundle();
+      }
+
+      // Dense alignment. Where features tied two overlapping frames together
+      // weakly or not at all (the ground seen from two heights, near things
+      // shifted by parallax), optical flow between the frames as placed so far
+      // still shows how their overlap lines up; its correspondences join the
+      // features' for one more bundle.
+      // Keypoints up to here come from features; flow correspondences follow.
+      std::vector<size_t> featurePts(N);
+      for (int i = 0; i < N; ++i) featurePts[i] = frames[i].pts.size();
+      if (deghostOn && !getenv("OS_NO_FLOW_ALIGN")) {
+        Canvas fc = Canvas::equirect(preview ? 1024 : 2048);
+        std::vector<Warped> fw(N);
+        cv::parallel_for_(cv::Range(0, N), [&](const cv::Range& r) {
+          for (int i = r.start; i < r.end; ++i) {
+            if (small[i].empty()) continue;
+            WarpParams wp;
+            wp.R = frames[i].R;
+            // The small copy's own scale, rounding included: flow measures sub-pixel.
+            wp.K = scaled(K, (double)small[i].cols / S.width);
+            wp.K.f *= frames[i].focalScale;
+            wp.cubic = false;
+            fw[i] = warpFrame(small[i], fc, wp, frameFootprint(fc, wp.R, wp.K, small[i].size()));
+          }
+        });
+        std::vector<const Warped*> fwp;
+        std::vector<int> fIdx;
+        for (int i = 0; i < N; ++i)
+          if (!fw[i].fp.empty()) fwp.push_back(&fw[i]), fIdx.push_back(i);
+        std::vector<FlowMatches> fms = flowCorrespondences(fwp, fc, 0.5, 150);
+        fw.clear();
+        std::map<std::pair<int, int>, size_t> pairIndex;
+        for (size_t k = 0; k < pairs.size(); ++k) pairIndex[{pairs[k].i, pairs[k].j}] = k;
+        int added = 0, newPairs = 0;
+        for (const FlowMatches& fm : fms) {
+          const int a = fIdx[fm.a], b = fIdx[fm.b];
+          auto it = pairIndex.find({a, b});
+          // Where features did well they are more precise than flow at this scale.
+          if (it != pairIndex.end() && pairs[it->second].inliers.size() >= 40) continue;
+          Intrinsics Ka = K, Kb = K;
+          Ka.f *= frames[a].focalScale;
+          Kb.f *= frames[b].focalScale;
+          std::vector<Vec2> qa, qb;
+          std::vector<Vec3> ra, rb;
+          for (const auto& [pa, pb] : fm.pts) {
+            double ua, va, ub, vb;
+            if (!Ka.project(frames[a].R.transpose() * fc.dir(pa.x, pa.y), ua, va) ||
+                !Kb.project(frames[b].R.transpose() * fc.dir(pb.x, pb.y), ub, vb))
+              continue;
+            if (ua < 0 || va < 0 || ub < 0 || vb < 0 || ua > S.width - 1 || va > S.height - 1 || ub > S.width - 1 ||
+                vb > S.height - 1)
+              continue;
+            qa.emplace_back(ua, va);
+            qb.emplace_back(ub, vb);
+            ra.push_back(Ka.unproject(ua, va));
+            rb.push_back(Kb.unproject(ub, vb));
+          }
+          if (qa.size() < 16) continue;
+          // Flow can still be wrong with confidence (a cloud, repeated boards): keep
+          // what one rotation explains within a degree, parallax included.
+          RotationRansacResult rr = ransacRotation(ra, rb, deg2rad(1.0), 0.999, 500, 4321 + a * 64 + b);
+          if (rr.inliers.size() < std::max<size_t>(12, qa.size() / 2)) continue;
+          std::vector<std::pair<int, int>> got;
+          for (int k : rr.inliers) {
+            frames[a].pts.push_back(qa[k]);
+            frames[b].pts.push_back(qb[k]);
+            got.push_back({(int)frames[a].pts.size() - 1, (int)frames[b].pts.size() - 1});
+          }
+          added += (int)got.size();
+          if (it == pairIndex.end()) {
+            PairMatch pm;
+            pm.i = a;
+            pm.j = b;
+            pm.R_ji = frames[b].R.transpose() * frames[a].R;
+            pm.guided = false;
+            pm.inliers = std::move(got);
+            pairIndex[{a, b}] = pairs.size();
+            pairs.push_back(std::move(pm));
+            ++newPairs;
+          } else {
+            auto& v = pairs[it->second].inliers;
+            v.insert(v.end(), got.begin(), got.end());
+          }
+        }
+        int dropped = 0;
+        if (added > 0) {
+          updateRays(K);
+          for (auto& pm : pairs) frames[pm.i].matched = frames[pm.j].matched = true;
+          br = runBundle();
+          // What the bundle could not reconcile (wrong flow, or parallax beyond a
+          // degree) would only inflate the residuals: out, and settle once more.
+          for (auto& pm : pairs) {
+            Intrinsics Ka = K, Kb = K;
+            Ka.f *= frames[pm.i].focalScale;
+            Kb.f *= frames[pm.j].focalScale;
+            auto& v = pm.inliers;
+            size_t before = v.size();
+            v.erase(std::remove_if(v.begin(), v.end(),
+                                   [&](const std::pair<int, int>& m) {
+                                     Vec3 wa = frames[pm.i].R * Ka.unproject(frames[pm.i].pts[m.first].x(), frames[pm.i].pts[m.first].y());
+                                     Vec3 wb = frames[pm.j].R * Kb.unproject(frames[pm.j].pts[m.second].x(), frames[pm.j].pts[m.second].y());
+                                     return angleBetween(wa, wb) > deg2rad(1.0);
+                                   }),
+                    v.end());
+            dropped += (int)(before - v.size());
+          }
+          pairs.erase(std::remove_if(pairs.begin(), pairs.end(), [](const PairMatch& pm) { return pm.inliers.size() < 8; }),
+                      pairs.end());
+          if (dropped > 0) br = runBundle();
+        }
+        rep["flow_alignment"] = {{"correspondences", added}, {"new_pairs", newPairs}, {"pairs_measured", fms.size()},
+                                 {"dropped", dropped}};
+        if (getenv("OS_PAIR_LOG")) {
+          for (auto& pm : pairs) {
+            Intrinsics Ka = K, Kb = K;
+            Ka.f *= frames[pm.i].focalScale;
+            Kb.f *= frames[pm.j].focalScale;
+            std::vector<double> e;
+            for (auto& m : pm.inliers) {
+              Vec3 wa = frames[pm.i].R * Ka.unproject(frames[pm.i].pts[m.first].x(), frames[pm.i].pts[m.first].y());
+              Vec3 wb = frames[pm.j].R * Kb.unproject(frames[pm.j].pts[m.second].x(), frames[pm.j].pts[m.second].y());
+              e.push_back(rad2deg(angleBetween(wa, wb)));
+            }
+            std::sort(e.begin(), e.end());
+            fprintf(stderr, "[resid] %2d-%2d n %4zu median %.2f p90 %.2f%s\n", pm.i, pm.j, e.size(), e[e.size() / 2],
+                    e[e.size() * 9 / 10], pm.guided ? "" : " flow/global");
+          }
+        }
+        lap("flow_align");
       }
       progress(0.48, "align");
       lap("align");
@@ -702,20 +855,51 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       worldFromImu = Gyaw * G;  // output world from IMU world (when the IMU was used)
 
       // ---------------------------------------------------------------- quality
-      std::vector<double> rmsPxReg(N);
-      for (int i = 0; i < N; ++i) rmsPxReg[i] = br.frameRmsRad[i] * K.f * regScale;
+      // Residuals per frame from feature matches: flow correspondences tolerate a
+      // degree of parallax by design and would flag every frame. A frame tied in
+      // by flow alone is measured by its flow.
+      std::vector<double> rmsPxReg(N, 0.0);
+      std::vector<int> nf(N, 0), na(N, 0);  // feature / all matches per frame
+      {
+        std::vector<double> sf(N, 0), sa(N, 0);
+        for (auto& pm : pairs) {
+          Intrinsics Ka = K, Kb = K;
+          Ka.f *= frames[pm.i].focalScale;
+          Kb.f *= frames[pm.j].focalScale;
+          for (auto& m : pm.inliers) {
+            Vec3 wa = frames[pm.i].R * Ka.unproject(frames[pm.i].pts[m.first].x(), frames[pm.i].pts[m.first].y());
+            Vec3 wb = frames[pm.j].R * Kb.unproject(frames[pm.j].pts[m.second].x(), frames[pm.j].pts[m.second].y());
+            double e2 = std::pow(angleBetween(wa, wb), 2);
+            bool feature = (size_t)m.first < featurePts[pm.i] && (size_t)m.second < featurePts[pm.j];
+            for (int f : {pm.i, pm.j}) {
+              sa[f] += e2, ++na[f];
+              if (feature) sf[f] += e2, ++nf[f];
+            }
+          }
+        }
+        for (int i = 0; i < N; ++i) {
+          double rad = nf[i] >= 8 ? std::sqrt(sf[i] / nf[i]) : na[i] > 0 ? std::sqrt(sa[i] / na[i]) : br.frameRmsRad[i];
+          rmsPxReg[i] = rad * K.f * regScale;
+          br.frameRmsRad[i] = rad;
+        }
+      }
       std::vector<double> sorted;
       for (int i = 0; i < N; ++i)
-        if (br.frameMatches[i] > 0) sorted.push_back(rmsPxReg[i]);
+        if (nf[i] > 0) sorted.push_back(rmsPxReg[i]);
       std::sort(sorted.begin(), sorted.end());
       double med = sorted.empty() ? 0 : sorted[sorted.size() / 2];
       json jframes = json::array();
       for (int i = 0; i < N; ++i) include[i] = useImu || frames[i].matched;
       for (int i = 0; i < N; ++i) {
         std::string reason;
-        if (br.frameMatches[i] == 0) reason = useImu ? "unmatched" : "dropped";
-        else if (rmsPxReg[i] > 2.5 || (rmsPxReg[i] > 1.5 && rmsPxReg[i] > 3 * med)) reason = "parallax";
-        json jf = {{"index", i}, {"target", S.frames[i].target}, {"matches", br.frameMatches[i]},
+        // Placed by flow alone (a blank wall, the sky): neither measured nor flagged.
+        if (na[i] == 0) reason = useImu ? "unmatched" : "dropped";
+        // Parallax: a frame that disagrees with its neighbours clearly more than the
+        // others do. A capture held off the lens throughout has parallax in every
+        // frame, and retaking all of them would not help.
+        else if (nf[i] > 0 && ((rmsPxReg[i] > 2.5 && rmsPxReg[i] > 2 * med) || (rmsPxReg[i] > 1.5 && rmsPxReg[i] > 3 * med)))
+          reason = "parallax";
+        json jf = {{"index", i}, {"target", S.frames[i].target}, {"matches", nf[i]}, {"flow_matches", na[i] - nf[i]},
                    {"focal_scale", frames[i].focalScale},
                    {"rms_deg", rad2deg(br.frameRmsRad[i])}, {"rms_px", rmsPxReg[i] / regScale},
                    {"flagged", !reason.empty()}, {"reason", reason}};
@@ -732,7 +916,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
           // Fit on matched frames: unmatched ones sit at the IMU's error and would bias it.
           Mat3 M = Mat3::Zero();
           for (int i = 0; i < N; ++i)
-            if (br.frameMatches[i] > 0) M += frames[i].R * worldFromCamera(S.frames[i].q_gt).transpose();
+            if (nf[i] > 0) M += frames[i].R * worldFromCamera(S.frames[i].q_gt).transpose();
           Eigen::JacobiSVD<Mat3> svd(M, Eigen::ComputeFullU | Eigen::ComputeFullV);
           Mat3 D = Mat3::Identity();
           D(2, 2) = (svd.matrixU() * svd.matrixV().transpose()).determinant() < 0 ? -1 : 1;
@@ -742,7 +926,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
             double e = rad2deg(angleBetween(frames[i].R, A * worldFromCamera(S.frames[i].q_gt)));
             jframes[i]["gt_error_deg"] = e;
             maxE = std::max(maxE, e);
-            if (br.frameMatches[i] > 0) maxMatched = std::max(maxMatched, e);
+            if (nf[i] > 0) maxMatched = std::max(maxMatched, e);
             sumE += e;
           }
           double imuMax = 0;
@@ -856,6 +1040,23 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       swIdx.push_back(i);
     }
     cv::Mat labelsLocal = findSeams(swp, sc, o.seam_mode == 0 && !preview);
+    // Parallax: how far each frame must move to meet its neighbours at the seams.
+    std::vector<cv::Mat> shiftMain(N);
+    std::vector<cv::Rect> shiftMainRoi(N);
+    auto deghostReport = [](const DeghostStats& ds, int canvasWidth) {
+      return json{{"pairs", ds.pairs}, {"mean_flow_px", ds.meanFlowPx}, {"p95_flow_px", ds.p95FlowPx},
+                  {"max_shift_px", ds.maxShiftPx}, {"canvas_width", canvasWidth}};
+    };
+    if (deghostOn) {
+      DeghostStats ds;
+      std::vector<cv::Mat> f = deghostFields(swp, sc, labelsLocal, &ds);
+      for (size_t k = 0; k < swIdx.size(); ++k) {
+        shiftMain[swIdx[k]] = f[k];
+        shiftMainRoi[swIdx[k]] = swp[k]->fp.roi;
+      }
+      rep["deghost"] = {{"main", deghostReport(ds, Ws)}};
+      lap("deghost");
+    }
     // Map local labels back to frame indices.
     cv::Mat labels(labelsLocal.size(), CV_16U);
     for (int y = 0; y < labels.rows; ++y)
@@ -885,6 +1086,8 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       cv::Mat labels;
       std::unique_ptr<MultiBandBlender> blender;
       int fed = 0;
+      std::vector<cv::Mat> shift;  // per frame, on `small`
+      std::vector<cv::Rect> shiftRoi;
     };
     std::vector<Cap> caps;
     const double capZen = deg2rad(40.0);
@@ -894,7 +1097,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       int S = (int)std::ceil(2 * std::tan(capZen) * W / (2 * kPi) / align) * align;
       int Ss = std::max(64, S / 4 / 8 * 8);
       for (int t = 0; t < 2; ++t) {
-        Cap cap{t == 0, Canvas::cap(t == 0, S, capZen), Canvas::cap(t == 0, Ss, capZen), {}, nullptr};
+        Cap cap{t == 0, Canvas::cap(t == 0, S, capZen), Canvas::cap(t == 0, Ss, capZen), {}, nullptr, 0, {}, {}};
         std::vector<Warped> cw(N);
         std::vector<const Warped*> cwp;
         std::vector<int> cIdx;
@@ -916,6 +1119,17 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
         }
         if (cwp.empty()) continue;
         cv::Mat local = findSeams(cwp, cap.small, o.seam_mode == 0);
+        cap.shift.resize(N);
+        cap.shiftRoi.resize(N);
+        if (deghostOn) {
+          DeghostStats ds;
+          std::vector<cv::Mat> f = deghostFields(cwp, cap.small, local, &ds);
+          for (size_t k = 0; k < cIdx.size(); ++k) {
+            cap.shift[cIdx[k]] = f[k];
+            cap.shiftRoi[cIdx[k]] = cwp[k]->fp.roi;
+          }
+          rep["deghost"][cap.top ? "cap_top" : "cap_bottom"] = deghostReport(ds, cap.small.width);
+        }
         cap.labels = cv::Mat(local.size(), CV_16U);
         for (int y = 0; y < local.rows; ++y)
           for (int x = 0; x < local.cols; ++x) {
@@ -956,7 +1170,13 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       for (Cap& cap : caps) {
         Footprint cfp = frameFootprint(cap.big, wp.R, wp.K, img.size());
         if (cfp.empty()) continue;
-        Warped cw = warpFrame(img, cap.big, wp, cfp, kWarpEncode16);
+        WarpParams cwp = wp;
+        if (!cap.shift[i].empty()) {
+          cwp.shift = &cap.shift[i];
+          cwp.shiftRoi = cap.shiftRoi[i];
+          cwp.shiftScale = (double)cap.small.width / cap.big.width;
+        }
+        Warped cw = warpFrame(img, cap.big, cwp, cfp, kWarpEncode16);
         cv::Mat cwt(cw.mask.size(), CV_8U, cv::Scalar(0));
         const double s2 = (double)cap.small.width / cap.big.width;
         int any = 0;
@@ -980,6 +1200,11 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
         }
       }
       Footprint fp = frameFootprint(canvas, wp.R, wp.K, img.size());
+      if (!shiftMain[i].empty()) {
+        wp.shift = &shiftMain[i];
+        wp.shiftRoi = shiftMainRoi[i];
+        wp.shiftScale = (double)Ws / W;
+      }
       Warped w = warpFrame(img, canvas, wp, fp, kWarpEncode16);
       img.release();
       cv::Mat weight(w.mask.size(), CV_8U, cv::Scalar(0));
@@ -1018,7 +1243,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       cap.blender->finish(c16, cCov);
       c16.convertTo(c8, CV_8UC3, 255.0 / kBlendScale);
       if (o.debug_dir) cv::imwrite(std::string(o.debug_dir) + (cap.top ? "/cap_top.jpg" : "/cap_bottom.jpg"), c8);
-      compositeCap(out8, c8, cCov, cap.top, std::tan(capZen), 60.0, 10.0);
+      compositeCap(out8, covered, c8, cCov, cap.top, std::tan(capZen), 60.0, 10.0);
     }
     caps.clear();
     lap("caps");
@@ -1044,6 +1269,14 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     if (topFrom < 91 || bottomFrom < 91) {
       filled = fillPoleHoles(out8, covered, topFrom, bottomFrom);
       rowFrac = rowFractions();
+    }
+    // Corners where neighbouring frames do not quite meet: up to ~3 deg across.
+    {
+      const int maxArea = std::max(16, (int)std::lround(std::pow(W / 360.0 * 3.0, 2)));
+      int small = fillSmallHoles(out8, covered, maxArea);
+      if (small > 0) rowFrac = rowFractions();
+      rep["filled_small_holes_pixels"] = small;
+      filled += small;
     }
     rep["filled_pixels"] = filled;
     progress(0.96, "write");

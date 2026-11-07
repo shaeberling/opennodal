@@ -78,6 +78,8 @@ typedef struct {
   const char* debug_dir;  /* NULL, or a directory for intermediate images */
   int reuse_alignment;    /* 1 = reuse <session>/alignment.json from an earlier stitch of the
                              same frames (e.g. the preview), skipping registration (default 1) */
+  int deghost;            /* 1 = parallax correction: optical flow between overlapping frames
+                             moves them to meet at the seams (default 1) */
 } os_stitch_options;
 
 /** Fills opts with the defaults described above. */

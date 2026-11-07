@@ -9,6 +9,22 @@
 
 namespace os {
 
+namespace {
+
+// Bilinear sample of a CV_32FC2 field, clamped to its edges.
+cv::Vec2f sampleShift(const cv::Mat& f, double x, double y) {
+  x = std::clamp(x, 0.0, f.cols - 1.0);
+  y = std::clamp(y, 0.0, f.rows - 1.0);
+  const int x0 = (int)x, y0 = (int)y;
+  const int x1 = std::min(x0 + 1, f.cols - 1), y1 = std::min(y0 + 1, f.rows - 1);
+  float ax = (float)(x - x0), ay = (float)(y - y0);
+  const cv::Vec2f a = f.at<cv::Vec2f>(y0, x0), b = f.at<cv::Vec2f>(y0, x1);
+  const cv::Vec2f cc = f.at<cv::Vec2f>(y1, x0), d = f.at<cv::Vec2f>(y1, x1);
+  return (a * (1 - ax) + b * ax) * (1 - ay) + (cc * (1 - ax) + d * ax) * ay;
+}
+
+}  // namespace
+
 Footprint frameFootprint(const Canvas& c, const Mat3& R, const Intrinsics& K, cv::Size size, int pad) {
   Footprint fp;
   const int n = 24;
@@ -118,7 +134,14 @@ Warped warpFrame(const cv::Mat& src8, const Canvas& c, const WarpParams& p, cons
         const int kStep = 4;
         const int cy = roi.y + tr.y + y;
         auto exact = [&](int x, double& u, double& v) {
-          Vec3 d = c.dir(roi.x + tr.x + x, cy);
+          double X = roi.x + tr.x + x, Y = cy;
+          if (p.shift) {
+            const double s = p.shiftScale;
+            cv::Vec2f d = sampleShift(*p.shift, (X + 0.5) * s - 0.5 - p.shiftRoi.x, (Y + 0.5) * s - 0.5 - p.shiftRoi.y);
+            X += d[0] / s;
+            Y = std::clamp(Y + d[1] / s, -0.5, c.height - 0.5);
+          }
+          Vec3 d = c.dir(X, Y);
           return p.K.project(Rt * d, u, v);
         };
         double u0 = 0, v0 = 0, u1 = 0, v1 = 0;

@@ -146,15 +146,23 @@ Written by `os_stitch` (also returned in its buffer):
   "ok": true,
   "output": { "width": 8192, "height": 4096, "cropped_top": 0, "cropped_height": 4096 },
   "intrinsics": { "focal_px": 3101.7, "k1": -0.012, "k2": 0.003 },
-  "frames": [ { "index": 0, "target": 8, "matches": 812, "rms_deg": 0.04, "rms_px": 1.1, "focal_scale": 1.0003,
-                "flagged": false, "reason": "", "q": [0.71, 0.70, 0.0, 0.0] } ],
+  "frames": [ { "index": 0, "target": 8, "matches": 812, "flow_matches": 140, "rms_deg": 0.04, "rms_px": 1.1,
+                "focal_scale": 1.0003, "flagged": false, "reason": "", "q": [0.71, 0.70, 0.0, 0.0] } ],
   "alignment_reused": false,
   "pairs": 71,
+  "flow_alignment": { "correspondences": 7346, "new_pairs": 58, "pairs_measured": 116, "dropped": 358 },
+  "deghost": { "main": { "pairs": 120, "mean_flow_px": 1.9, "p95_flow_px": 8.8, "max_shift_px": 20.0,
+                         "canvas_width": 2048 }, "cap_top": { ... }, "cap_bottom": { ... } },
+  "filled_pixels": 12890, "filled_small_holes_pixels": 1994,
   "timings_ms": { "register": 2100, "align": 180, "photometric": 400, "seams": 900, "blend": 5200, "write": 700 }
 }
 ```
 
-`flagged: true` with `reason` `parallax` means the frame's alignment residual is high (the lens
-moved, or motion blur); `unmatched` means nothing in it matched any neighbour (blank sky or wall),
-so it sits where the IMU put it. The app offers a retake of its `target`. `q` is the frame's
+`matches` counts a frame's feature matches, `flow_matches` the optical-flow correspondences that
+tied it to frames features could not (`rms_*` is from the features where there are any).
+`flagged: true` with `reason` `parallax` means the frame's residual is high and clearly higher
+than the capture's median (the lens moved more than in the other shots, or motion blur);
+`unmatched` means neither features nor flow tied it to a neighbour (blank sky or wall), so it sits
+where the IMU put it. `deghost.*.mean_flow_px` is how far apart overlapping frames still were
+before the parallax correction, in pixels of that canvas: the stitch's alignment quality. The app offers a retake of its `target`. `q` is the frame's
 final world_from_device in the output panorama's frame.

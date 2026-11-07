@@ -89,17 +89,22 @@ int fillPoleHoles(cv::Mat& img, cv::Mat& covered, double topFromDeg, double bott
   return filled;
 }
 
-void compositeCap(cv::Mat& eq, const cv::Mat& capImg, const cv::Mat& capCov, bool top, double capTan,
-                  double fromDeg, double fadeDeg) {
+void compositeCap(cv::Mat& eq, cv::Mat& covered, const cv::Mat& capImg, const cv::Mat& capCov, bool top,
+                  double capTan, double fromDeg, double fadeDeg) {
   const int W = eq.cols, H = eq.rows;
   Canvas cap{top ? Canvas::kCapTop : Canvas::kCapBottom, capImg.cols, capImg.rows, capTan};
   Canvas e = Canvas::equirect(W);
   const double lo = fromDeg - fadeDeg / 2, hi = fromDeg + fadeDeg / 2;
+  // Where the equirect has nothing of its own the cap is used only well inside
+  // its coverage: blending leaves thin rings of coverage along frame borders.
+  cv::Mat solid;
+  cv::erode(capCov, solid, cv::Mat(), cv::Point(-1, -1), 3);
   int y0 = top ? 0 : (int)std::floor(H * (0.5 + lo / 180.0));
   int y1 = top ? (int)std::ceil(H * (0.5 - lo / 180.0)) : H;
   cv::parallel_for_(cv::Range(std::max(0, y0), std::min(H, y1)), [&](const cv::Range& r) {
     for (int y = r.start; y < r.end; ++y) {
       cv::Vec3b* p = eq.ptr<cv::Vec3b>(y);
+      uint8_t* cov = covered.ptr<uint8_t>(y);
       for (int x = 0; x < W; ++x) {
         Vec3 d = e.dir(x, y);
         double lat = std::abs(rad2deg(std::asin(d.z())));
@@ -109,6 +114,12 @@ void compositeCap(cv::Mat& eq, const cv::Mat& capImg, const cv::Mat& capCov, boo
         if (!cap.pix(d, cx, cy) || cx < 0 || cy < 0 || cx > cap.width - 1 || cy > cap.height - 1) continue;
         int ix = (int)cx, iy = (int)cy;
         if (!capCov.at<uint8_t>(iy, ix)) continue;
+        // Nothing of the equirect's own to fade from: the cap alone.
+        if (!cov[x]) {
+          if (!solid.at<uint8_t>(iy, ix)) continue;
+          a = 1;
+          cov[x] = 255;
+        }
         double fx = cx - ix, fy = cy - iy;
         int ix1 = std::min(ix + 1, cap.width - 1), iy1 = std::min(iy + 1, cap.height - 1);
         for (int ch = 0; ch < 3; ++ch) {
@@ -119,6 +130,27 @@ void compositeCap(cv::Mat& eq, const cv::Mat& capImg, const cv::Mat& capCov, boo
       }
     }
   });
+}
+
+int fillSmallHoles(cv::Mat& img, cv::Mat& covered, int maxArea) {
+  cv::Mat holes = covered == 0, labels, stats, centroids;
+  int n = cv::connectedComponentsWithStats(holes, labels, stats, centroids, 8, CV_32S);
+  int filled = 0;
+  for (int k = 1; k < n; ++k) {
+    const int x = stats.at<int>(k, cv::CC_STAT_LEFT), y = stats.at<int>(k, cv::CC_STAT_TOP);
+    const int w = stats.at<int>(k, cv::CC_STAT_WIDTH), h = stats.at<int>(k, cv::CC_STAT_HEIGHT);
+    const int area = stats.at<int>(k, cv::CC_STAT_AREA);
+    if (area > maxArea || y == 0 || y + h >= img.rows) continue;
+    // Inpaint a crop around the hole: the whole panorama would be copied otherwise.
+    const int m = std::max(8, std::max(w, h) / 2);
+    cv::Rect r = cv::Rect(x - m, y - m, w + 2 * m, h + 2 * m) & cv::Rect(0, 0, img.cols, img.rows);
+    cv::Mat mask = labels(r) == k, out;
+    cv::inpaint(img(r), mask, out, std::max(3.0, m / 2.0), cv::INPAINT_TELEA);
+    out.copyTo(img(r), mask);
+    covered(r).setTo(255, mask);
+    filled += area;
+  }
+  return filled;
 }
 
 }  // namespace os

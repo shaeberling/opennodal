@@ -13,6 +13,7 @@ caches, panoramas or reports: every run starts from the frames.
 | --- | --- | --- |
 | `2026-11-07-pixel11-bathroom` | the 8192 stitch failed in the seam graph cut (`maxFlow`: `!edges.empty()`); the viewer stretched the cropped result over the whole sphere | 231e58f, 64ff2fb |
 | `2026-11-07-pixel11-office` | the crop kept a 316 px band of ceiling out of 4096 instead of the capture | ddd4108 |
+| `2026-11-07-pixel11-garden` | handheld well off the lens: seams stepped and doubled (the -45° row barely matched the horizon), black specks where frame corners did not meet | this change |
 
 ## What a case must satisfy: `expect.json`
 
@@ -31,6 +32,8 @@ caches, panoramas or reports: every run starts from the frames.
     "top_pitch_deg": [75, 90],        // the crop's top edge
     "bottom_pitch_deg": [-90, -65],
     "focal_px": [2850, 3100],         // calibrated focal, in session.json's pixels
+    "max_seam_flow_px": 2.6,          // mean flow between overlapping frames before the parallax
+                                      // correction (report deghost.main), i.e. how well they align
     "cube_black": {"ny": [0.97, null]}, // fraction of a viewer cube face that is black (nothing captured)
     "reference": {"min_coverage_iou": 0.9, "max_mean_abs_diff": 12}
   }

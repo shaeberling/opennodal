@@ -28,7 +28,7 @@ COMMON=(
   -G Ninja
   -DCMAKE_BUILD_TYPE=Release
   -DBUILD_SHARED_LIBS=OFF
-  -DBUILD_LIST=core,imgproc,imgcodecs,features2d,flann,photo
+  -DBUILD_LIST=core,imgproc,imgcodecs,features2d,flann,photo,video
   -DBUILD_TESTS=OFF -DBUILD_PERF_TESTS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_DOCS=OFF
   -DBUILD_opencv_apps=OFF -DBUILD_JAVA=OFF -DBUILD_opencv_java=OFF
   -DBUILD_opencv_python3=OFF -DBUILD_opencv_objc=OFF -DBUILD_ANDROID_PROJECTS=OFF
