@@ -136,8 +136,8 @@ class AndroidCameraController(private val context: Context) : CameraController {
 
     override fun diagnostics(): String? {
         if (intervalNs <= 0.0) return null
-        return "preview %.1f fps (AE range %s), sensor to result %.0f ms, exposure %.1f ms ISO %s; %s".format(
-            1e9 / intervalNs, fpsRange, latencyNs / 1e6, (lastExposureNs ?: 0L) / 1e6, lastIso, bound,
+        return "preview %.1f fps (AE range %s), sensor to result %.0f ms, exposure %.1f ms ISO %s; %s; %s".format(
+            1e9 / intervalNs, fpsRange, latencyNs / 1e6, (lastExposureNs ?: 0L) / 1e6, lastIso, bound, dynamicRange,
         )
     }
 
@@ -225,12 +225,52 @@ class AndroidCameraController(private val context: Context) : CameraController {
             imageCapture = ic
             bound = "bound at ${fps?.let { "$it fps" } ?: "the default frame rate"}, zsl=$zsl"
             Platform.log("Camera", bound)
+            probeDynamicRange(p, selector)
             true
         } catch (e: Exception) {
             Platform.log("Camera", "bind at fps=$fps zsl=$zsl failed: $e")
             false
         }
     }
+
+    /**
+     * What this camera offers beyond a plain JPEG, for the log: RAW (DNG) and
+     * Ultra HDR still formats, and the vendor's HDR / Night extensions (on
+     * Pixels, Google's multi-frame processing for other apps).
+     */
+    private fun probeDynamicRange(p: ProcessCameraProvider, selector: CameraSelector) {
+        val cam = camera ?: return
+        val formats = try {
+            ImageCapture.getImageCaptureCapabilities(cam.cameraInfo).supportedOutputFormats.map {
+                when (it) {
+                    ImageCapture.OUTPUT_FORMAT_JPEG -> "jpeg"
+                    ImageCapture.OUTPUT_FORMAT_JPEG_ULTRA_HDR -> "ultra_hdr"
+                    ImageCapture.OUTPUT_FORMAT_RAW -> "raw"
+                    ImageCapture.OUTPUT_FORMAT_RAW_JPEG -> "raw+jpeg"
+                    else -> "format$it"
+                }
+            }
+        } catch (e: Exception) {
+            listOf("unknown: $e")
+        }
+        val future = androidx.camera.extensions.ExtensionsManager.getInstanceAsync(context, p)
+        future.addListener({
+            val ext = try {
+                val m = future.get()
+                listOf(
+                    androidx.camera.extensions.ExtensionMode.HDR to "hdr",
+                    androidx.camera.extensions.ExtensionMode.NIGHT to "night",
+                    androidx.camera.extensions.ExtensionMode.AUTO to "auto",
+                ).filter { (mode, _) -> m.isExtensionAvailable(selector, mode) }.map { it.second }
+            } catch (e: Exception) {
+                listOf("unknown: $e")
+            }
+            dynamicRange = "still formats ${formats.joinToString("/")}, extensions ${ext.ifEmpty { listOf("none") }.joinToString("/")}"
+            Platform.log("Camera", dynamicRange!!)
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    @Volatile private var dynamicRange: String? = null
 
     private fun computeSpec() {
         val cam = camera ?: return
