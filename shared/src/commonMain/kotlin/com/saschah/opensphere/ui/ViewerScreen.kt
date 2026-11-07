@@ -77,7 +77,7 @@ fun ViewerScreen(graph: AppGraph, nav: Navigator, sessionId: String, autoSave: B
     LaunchedEffect(sessionId, viewVersion) {
         val s = info ?: return@LaunchedEffect
         val loaded = withContext(Dispatchers.Default) {
-            graph.store.ensureDir(s.viewDir)
+            graph.store.prepareViewDir(s)
             val full = s.viewDir / "full_"
             val prev = s.viewDir / "preview_"
             fun have(prefix: okio.Path) = FACE_NAMES.all { (prefix.parent!! / (prefix.name + it + ".jpg")).exists() }

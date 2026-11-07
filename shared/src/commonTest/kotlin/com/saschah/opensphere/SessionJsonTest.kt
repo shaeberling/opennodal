@@ -72,6 +72,23 @@ class SessionJsonTest {
     }
 
     @Test
+    fun staleViewFacesAreDroppedOnce() {
+        val fs = FakeFileSystem()
+        val store = SessionStore("/data/sessions".toPath(), fs)
+        val info = store.create(session)
+        // Faces from a build before the view was versioned: no marker.
+        fs.createDirectories(info.viewDir)
+        fs.write(info.viewDir / "full_px.jpg") { writeUtf8("stretched") }
+        store.prepareViewDir(info)
+        assertFalse(fs.exists(info.viewDir / "full_px.jpg"))
+        assertEquals(SessionStore.VIEW_VERSION, fs.read(info.viewDir / SessionStore.VIEW_VERSION_FILE) { readUtf8() })
+        // Faces made by this build stay.
+        fs.write(info.viewDir / "full_px.jpg") { writeUtf8("placed") }
+        store.prepareViewDir(info)
+        assertTrue(fs.exists(info.viewDir / "full_px.jpg"))
+    }
+
+    @Test
     fun parsesAReport() {
         val r = assertNotNull(StitchReport.parse("""{"ok":true,"output":{"width":8192,"height":4096},"intrinsics":{"focal_px":3101.7},
             "frames":[{"index":0,"matches":812,"rms_deg":0.04,"flagged":false,"reason":""},{"index":1,"flagged":true,"reason":"parallax"}],

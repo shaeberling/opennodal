@@ -1,6 +1,8 @@
 #include "metadata.h"
 
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <algorithm>
@@ -243,6 +245,71 @@ std::string isoToExifDate(const std::string& iso) {
   char buf[32];
   std::snprintf(buf, sizeof buf, "%04d:%02d:%02d %02d:%02d:%02d", Y, M, D, h, m, s);
   return buf;
+}
+
+bool readGPanoCrop(const std::vector<uint8_t>& jpeg, PanoMetadata& m) {
+  if (jpeg.size() < 4 || jpeg[0] != 0xFF || jpeg[1] != 0xD8) return false;
+  static const char kXmpNs[] = "http://ns.adobe.com/xap/1.0/";
+  const size_t nsLen = sizeof kXmpNs;  // includes the NUL that ends the namespace
+  std::string xmp;
+  // Walk the marker segments up to the scan; collect every XMP APP1.
+  size_t p = 2;
+  while (p + 4 <= jpeg.size() && jpeg[p] == 0xFF) {
+    uint8_t marker = jpeg[p + 1];
+    if (marker == 0xFF) { ++p; continue; }  // fill byte
+    if (marker == 0xD8 || (marker >= 0xD0 && marker <= 0xD7) || marker == 0x01) { p += 2; continue; }
+    if (marker == 0xDA || marker == 0xD9) break;  // start of scan / end of image
+    size_t len = (size_t)jpeg[p + 2] << 8 | jpeg[p + 3];
+    if (len < 2 || p + 2 + len > jpeg.size()) break;
+    const uint8_t* body = jpeg.data() + p + 4;
+    size_t bodyLen = len - 2;
+    if (marker == 0xE1 && bodyLen > nsLen && std::memcmp(body, kXmpNs, nsLen) == 0)
+      xmp.append((const char*)body + nsLen, bodyLen - nsLen);
+    p += 2 + len;
+  }
+  if (xmp.empty()) return false;
+  auto read = [&](const char* name, int& out) {
+    const std::string key = std::string("GPano:") + name;
+    for (size_t at = xmp.find(key); at != std::string::npos; at = xmp.find(key, at + 1)) {
+      size_t q = at + key.size();
+      // A longer tag that starts with this name is not this tag.
+      if (q < xmp.size() && (std::isalnum((unsigned char)xmp[q]) || xmp[q] == '_')) continue;
+      while (q < xmp.size() && std::isspace((unsigned char)xmp[q])) ++q;
+      if (q >= xmp.size()) return false;
+      if (xmp[q] == '=') {  // attribute: GPano:X="n"
+        ++q;
+        while (q < xmp.size() && std::isspace((unsigned char)xmp[q])) ++q;
+        if (q >= xmp.size() || (xmp[q] != '"' && xmp[q] != '\'')) continue;
+        ++q;
+      } else if (xmp[q] == '>') {  // element: <GPano:X>n</GPano:X>
+        ++q;
+      } else {
+        continue;
+      }
+      while (q < xmp.size() && std::isspace((unsigned char)xmp[q])) ++q;
+      char* end = nullptr;
+      long v = std::strtol(xmp.c_str() + q, &end, 10);
+      if (end == xmp.c_str() + q) continue;
+      out = (int)v;
+      return true;
+    }
+    return false;
+  };
+  PanoMetadata r;
+  if (!read("FullPanoWidthPixels", r.fullWidth) || !read("FullPanoHeightPixels", r.fullHeight) ||
+      !read("CroppedAreaImageWidthPixels", r.croppedWidth) || !read("CroppedAreaImageHeightPixels", r.croppedHeight) ||
+      !read("CroppedAreaLeftPixels", r.croppedLeft) || !read("CroppedAreaTopPixels", r.croppedTop))
+    return false;
+  if (r.fullWidth <= 0 || r.fullHeight <= 0 || r.croppedWidth <= 0 || r.croppedHeight <= 0 || r.croppedTop < 0 ||
+      r.croppedLeft < 0)
+    return false;
+  m.fullWidth = r.fullWidth;
+  m.fullHeight = r.fullHeight;
+  m.croppedWidth = r.croppedWidth;
+  m.croppedHeight = r.croppedHeight;
+  m.croppedLeft = r.croppedLeft;
+  m.croppedTop = r.croppedTop;
+  return true;
 }
 
 }  // namespace os

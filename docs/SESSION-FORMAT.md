@@ -18,7 +18,13 @@ be re-stitched at any time and resumed by appending frames.
   log.txt             the app's log of this session: camera spec, every frame, drift, stitch stages
   sensors.csv         raw motion sensors during capture (Android): sensor,t_ns,v0..v5,accuracy;
                       a continued capture writes sensors-<first new frame>.csv
+  view/               the viewer's cube faces (full_px.jpg …, preview_px.jpg …) and `version`;
+                      faces of another version are deleted and made again
 ```
+
+A partial sphere is cropped to what was covered; its GPano `CroppedArea*` / `FullPano*` tags say
+where the crop sits. `os_equirect_to_cube` reads them and places the crop on the cube, leaving the
+rest black — it never stretches a crop over the whole sphere.
 
 The app's *Export* (Home) zips the session directory, minus the `.feat` caches and the viewer's
 cube faces, plus `export.json` and the platform's `device.txt` (sensors, cameras) and, on Android,

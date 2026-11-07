@@ -46,7 +46,7 @@ opensphere synth <equirect> <session> [options]         # render a virtual handh
 opensphere stitch <session> <out.jpg> [--width 8192] [--preview] [--no-imu] [--voronoi]
                   [--no-photometric] [--no-poles] [--no-nadir] [--keep-yaw] [--debug DIR]
 opensphere eval <session> <report.json> --pano out.jpg --source equirect.jpg
-opensphere cube <equirect.jpg> <face_size> <out_prefix>
+opensphere cube <equirect.jpg> <face_size> <out_prefix>   # honours a GPano crop
 ```
 
 `synth` imitates a phone: pointing jitter and roll around each target, IMU noise (0.5° per shot)

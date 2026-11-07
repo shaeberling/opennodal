@@ -2,6 +2,8 @@
 #include "opensphere/opensphere.h"
 
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/core/utility.hpp>
 #include <opencv2/imgproc.hpp>
@@ -13,6 +15,7 @@
 #include "cube.h"
 #include "feature_extractor.h"
 #include "matching.h"
+#include "metadata.h"
 #include "pipeline.h"
 #include "rotation_solver.h"
 #include "planner.h"
@@ -130,10 +133,24 @@ int os_sim_capture_jpeg(os_sim* s, const double q[4], double exposure, const cha
 
 int os_equirect_to_cube(const char* equirect_path, int face_size, const char* out_prefix) {
   if (!equirect_path || !out_prefix || face_size <= 0) return OS_ERR_ARGS;
-  cv::Mat eq = cv::imread(equirect_path, cv::IMREAD_COLOR);
+  std::vector<uint8_t> bytes;
+  {
+    std::ifstream in(equirect_path, std::ios::binary);
+    if (!in) return OS_ERR_IO;
+    bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
+  cv::Mat eq = cv::imdecode(bytes, cv::IMREAD_COLOR);
   if (eq.empty()) return OS_ERR_IO;
+  // A partial sphere is placed where its GPano crop says, not stretched over
+  // the whole sphere; the directions it does not cover stay black.
+  EquirectArea area = EquirectArea::whole(eq);
+  PanoMetadata crop;
+  if (readGPanoCrop(bytes, crop)) {
+    const double sx = eq.cols / (double)crop.croppedWidth, sy = eq.rows / (double)crop.croppedHeight;
+    area = {crop.fullWidth * sx, crop.fullHeight * sy, crop.croppedLeft * sx, crop.croppedTop * sy};
+  }
   for (int f = 0; f < 6; ++f) {
-    cv::Mat face = equirectToCubeFace(eq, f, face_size);
+    cv::Mat face = equirectToCubeFace(eq, f, face_size, area);
     std::string p = std::string(out_prefix) + kCubeFaceNames[f] + ".jpg";
     if (!cv::imwrite(p, face, {cv::IMWRITE_JPEG_QUALITY, 88})) return OS_ERR_IO;
   }

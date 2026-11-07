@@ -81,7 +81,7 @@ object StitchJobs {
         notify: (String, Double) -> Unit,
     ) {
         val software = "OpenSphere $VERSION_NAME"
-        store.ensureDir(info.viewDir)
+        store.prepareViewDir(info)
         val log = SessionLog(info.dir)
         log.log("Stitch", "start: ${info.session.frames.size} frames, full width $fullWidth" + if (previewOnly) ", preview only" else "")
         val stages = StageLog(log)

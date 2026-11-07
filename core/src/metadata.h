@@ -29,6 +29,12 @@ std::vector<uint8_t> buildExif(const PanoMetadata& m);
 // Returns false if `jpeg` is not a JPEG or a segment would exceed 64 KB.
 bool insertJpegMetadata(std::vector<uint8_t>& jpeg, const std::vector<uint8_t>& exif, const std::string& xmp);
 
+// Reads the GPano crop (FullPano*, CroppedArea*) from a JPEG's XMP into m.
+// Both XMP spellings are accepted: elements (<GPano:X>n</GPano:X>, as we
+// write) and attributes (GPano:X="n", as cameras and Google's tools write).
+// Returns false if any of the six is missing or not positive where it must be.
+bool readGPanoCrop(const std::vector<uint8_t>& jpeg, PanoMetadata& m);
+
 // "2026-11-05T23:50:04Z" -> "2026:11:05 23:50:04"; empty if unparseable.
 std::string isoToExifDate(const std::string& iso);
 

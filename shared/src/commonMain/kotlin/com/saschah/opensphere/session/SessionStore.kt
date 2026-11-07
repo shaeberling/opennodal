@@ -84,8 +84,30 @@ class SessionStore(val root: Path, private val fs: FileSystem = FileSystem.SYSTE
 
     fun ensureDir(path: Path) = fs.createDirectories(path)
 
+    /**
+     * Creates `view/` and drops cube faces made by an older conversion, so the
+     * viewer makes them again. Bump [VIEW_VERSION] when the faces change.
+     */
+    fun prepareViewDir(info: SessionInfo) {
+        val dir = info.viewDir
+        fs.createDirectories(dir)
+        val marker = dir / VIEW_VERSION_FILE
+        val current = try {
+            if (fs.exists(marker)) fs.read(marker) { readUtf8() }.trim() else null
+        } catch (e: Exception) {
+            null
+        }
+        if (current == VIEW_VERSION) return
+        fs.list(dir).filter { it != marker }.forEach { fs.deleteRecursively(it) }
+        fs.write(marker) { writeUtf8(VIEW_VERSION) }
+    }
+
     companion object {
         fun frameName(n: Int) = "frames/" + n.toString().padStart(4, '0') + ".jpg"
         fun pathOf(s: String) = s.toPath()
+
+        /** 2: a partial sphere is placed by its GPano crop, not stretched over the whole sphere. */
+        const val VIEW_VERSION = "2"
+        const val VIEW_VERSION_FILE = "version"
     }
 }
