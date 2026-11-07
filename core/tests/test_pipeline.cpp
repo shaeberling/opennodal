@@ -1,6 +1,7 @@
 // End-to-end on a synthetic capture (needs testdata/scenes from scripts/fetch-testdata.sh).
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <json.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/core.hpp>
@@ -167,4 +168,54 @@ TEST(seams_survive_a_one_pixel_overlap) {
   CHECK(labels.at<uint16_t>(11, 20) == 0);
   CHECK(labels.at<uint16_t>(11, 40) == 1);
   CHECK(labels.at<uint16_t>(11, 31) == 0 || labels.at<uint16_t>(11, 31) == 1);
+}
+
+// A capture that covers part of the circle (the Pixel session of 2026-11-07:
+// five horizon frames, three above, one below). The crop used to keep rows
+// covered at least 90 % as fully as the best row; near the zenith the upper
+// frames stretch widest, so it kept a 316 px band of ceiling out of 4096.
+TEST(partial_circle_keeps_everything_that_was_covered) {
+  std::string scene = std::string(OPENSPHERE_TESTDATA) + "/scenes/canary_wharf.jpg";
+  if (!std::filesystem::exists(scene)) return;
+  std::string dir = std::filesystem::temp_directory_path().string() + "/opensphere_test_partial";
+  std::filesystem::remove_all(dir);
+  CHECK(synthesizeForTest(scene, dir, 450, 600, 0.5, 0.0, 5) == 0);
+  nlohmann::json j;
+  {
+    std::ifstream in(dir + "/session.json");
+    j = nlohmann::json::parse(in);
+  }
+  const std::set<int> keep = {3, 4, 5, 8, 9, 10, 16, 17, 21};
+  auto frames = nlohmann::json::array();
+  for (auto& f : j["frames"])
+    if (f.contains("target") && keep.count((int)f["target"])) frames.push_back(f);
+  CHECK(frames.size() == keep.size());
+  j["frames"] = frames;
+  j.erase("ground_truth");
+  {
+    std::ofstream out(dir + "/session.json");
+    out << j.dump();
+  }
+  os_stitch_options o;
+  os_default_stitch_options(&o);
+  o.output_width = 2048;
+  std::string report(1 << 20, '\0');
+  int rc = os_stitch(dir.c_str(), (dir + "/pano.jpg").c_str(), &o, nullptr, nullptr, report.data(), (int)report.size());
+  CHECK(rc == OS_OK);
+  auto r = nlohmann::json::parse(report.c_str());
+  const auto& out = r["output"];
+  int H = out["height"], W = out["width"];
+  int top = out["cropped_top"], h = out["cropped_height"], w = out["cropped_width"];
+  std::fprintf(stderr, "  crop %dx%d at top %d of %dx%d\n", w, h, top, W, H);
+  CHECK(r["partial_circle"] == true);
+  CHECK(h > 0.75 * H);           // about +80 to -80 deg
+  CHECK(w > 0.4 * W && w < 0.8 * W);  // about 150 to 250 deg of the circle
+  // Outside the coverage the panorama is black, not the blend's blur.
+  cv::Mat pano = cv::imread(dir + "/pano.jpg");
+  CHECK(!pano.empty());
+  if (!pano.empty()) {
+    cv::Vec3b corner = pano.at<cv::Vec3b>(2, 2);
+    CHECK(corner[0] + corner[1] + corner[2] < 20);
+  }
+  std::filesystem::remove_all(dir);
 }

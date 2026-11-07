@@ -1048,37 +1048,59 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     rep["filled_pixels"] = filled;
     progress(0.96, "write");
 
-    // Crop to rows that are (nearly) fully covered: a partial sphere.
-    const double maxFrac = *std::max_element(rowFrac.begin(), rowFrac.end());
-    const double need = 0.9 * maxFrac;
-    int top = 0, bottom = H - 1;
-    while (top < H && rowFrac[top] < need) ++top;
-    while (bottom > top && rowFrac[bottom] < need) --bottom;
-    if (maxFrac <= 0 || top >= bottom) return fail(OS_ERR_INTERNAL, "nothing was stitched");
-    int left = 0, right = W - 1;
-    {
+    // Nothing outside the coverage: the blend's low bands spill past its edge
+    // as a blur, which a viewer would show as smears beside the photos.
+    out8.setTo(cv::Scalar::all(0), covered == 0);
+
+    // The largest run of uncovered columns (cyclic) over rows [y0, y1].
+    auto largestColumnGap = [&](int y0, int y1, int& gapStart, int& gapLen) {
       cv::Mat colCov;
-      cv::reduce(covered.rowRange(top, bottom + 1), colCov, 0, cv::REDUCE_MAX);
-      if (cv::countNonZero(colCov) < W) {
-        // Largest run of uncovered columns (cyclic) becomes the outside of the crop.
-        int bestLen = 0, bestStart = 0;
-        for (int s = 0; s < W; ++s) {
-          if (colCov.at<uint8_t>(0, s) || colCov.at<uint8_t>(0, (s + W - 1) % W) == 0) continue;
-          int len = 0;
-          while (len < W && !colCov.at<uint8_t>(0, (s + len) % W)) ++len;
-          if (len > bestLen) {
-            bestLen = len;
-            bestStart = s;
-          }
-        }
-        if (bestLen > W / 20 && (bestStart + bestLen) % W <= bestStart) {
-          left = (bestStart + bestLen) % W;
-          right = bestStart - 1;
-        } else if (bestLen > W / 20) {
-          // The gap is inside the image; keep the full width (viewers cannot wrap a crop).
+      cv::reduce(covered.rowRange(y0, y1 + 1), colCov, 0, cv::REDUCE_MAX);
+      gapStart = 0;
+      gapLen = 0;
+      if (cv::countNonZero(colCov) == 0) {
+        gapLen = W;
+        return;
+      }
+      for (int s = 0; s < W; ++s) {
+        if (colCov.at<uint8_t>(0, s) || colCov.at<uint8_t>(0, (s + W - 1) % W) == 0) continue;
+        int len = 0;
+        while (len < W && !colCov.at<uint8_t>(0, (s + len) % W)) ++len;
+        if (len > gapLen) {
+          gapLen = len;
+          gapStart = s;
         }
       }
+    };
+    const double maxFrac = *std::max_element(rowFrac.begin(), rowFrac.end());
+    if (maxFrac <= 0) return fail(OS_ERR_INTERNAL, "nothing was stitched");
+    int gapStart, gapLen;
+    largestColumnGap(0, H - 1, gapStart, gapLen);
+    const bool fullCircle = gapLen <= W / 20;
+    int top = 0, bottom = H - 1;
+    if (fullCircle) {
+      // All the way round: keep the rows (nearly) fully covered, which crops
+      // off whatever holes the poles have.
+      const double need = 0.9 * maxFrac;
+      while (top < H && rowFrac[top] < need) ++top;
+      while (bottom > top && rowFrac[bottom] < need) --bottom;
+    } else {
+      // Part of the way round: everything that was covered, in its bounding
+      // box. A coverage threshold on rows would pick the band near a pole,
+      // where upper-row frames stretch widest, and cut off the horizon.
+      const double some = std::max(4.0, 0.002 * W) / W;
+      while (top < H && rowFrac[top] < some) ++top;
+      while (bottom > top && rowFrac[bottom] < some) --bottom;
     }
+    if (top >= bottom) return fail(OS_ERR_INTERNAL, "nothing was stitched");
+    rep["partial_circle"] = !fullCircle;
+    int left = 0, right = W - 1;
+    largestColumnGap(top, bottom, gapStart, gapLen);
+    if (gapLen > W / 20 && gapLen < W && (gapStart + gapLen) % W <= gapStart) {
+      left = (gapStart + gapLen) % W;
+      right = gapStart - 1;
+    }
+    // A gap inside the image keeps the full width: viewers cannot wrap a crop.
     cv::Mat crop = out8(cv::Rect(left, top, right - left + 1, bottom - top + 1));
 
     std::vector<uint8_t> jpeg;

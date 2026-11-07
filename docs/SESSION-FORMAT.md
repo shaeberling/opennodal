@@ -23,7 +23,9 @@ be re-stitched at any time and resumed by appending frames.
                       faces of another version are deleted and made again
 ```
 
-A partial sphere is cropped to what was covered; its GPano `CroppedArea*` / `FullPano*` tags say
+A partial sphere is cropped to what was covered: a capture all the way round keeps the rows that are
+(nearly) fully covered, so pole holes are cut off; one that covers part of the circle keeps the bounding
+box of everything covered (`partial_circle: true` in the report), black where no frame reached. Its GPano `CroppedArea*` / `FullPano*` tags say
 where the crop sits. `os_equirect_to_cube` reads them and places the crop on the cube, leaving the
 rest black — it never stretches a crop over the whole sphere.
 

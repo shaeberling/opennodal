@@ -71,7 +71,7 @@ the source (PSNR/SSIM within ±75° latitude, after aligning the two by phase co
 | Seams | 2048-wide canvas: most-interior frame wins, then a graph cut on every boundary (colour + gradient difference, superlinear in disagreement), wrapping at ±180° | `seams.cpp` |
 | Blend | Multi-band, int16 pyramids in an sRGB-like encoding, ROI per frame, push-pull fill beyond each frame, horizontal wrap; normalised from one coverage mask | `blend.cpp` |
 | Caps | Beyond ±50° re-warped, re-seamed and re-blended in a gnomonic projection, cross-faded in over 55–65° | `poles.cpp`, `stitcher.cpp` |
-| Holes | A pole hole confined beyond 60° is inpainted (Telea, in the polar projection); anything larger is cropped as a partial sphere | `poles.cpp` |
+| Holes | A pole hole confined beyond 60° is inpainted (Telea, in the polar projection); anything larger is cropped as a partial sphere: rows nearly fully covered when the capture goes all the way round, else the bounding box of the coverage; uncovered pixels are black | `poles.cpp`, `stitcher.cpp` |
 | Write | JPEG q92, EXIF (incl. GPS) and GPano XMP as APP1 segments; `exiftool -validate` is clean | `metadata.cpp` |
 
 ## Measured
