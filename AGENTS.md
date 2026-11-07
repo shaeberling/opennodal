@@ -32,6 +32,10 @@ Xcode build phase stamps a copy of `iosApp/OpenSphere/Info.plist` from it.
 
 ## Building and checking
 
+The core's CI (unit tests, the synthetic suite, metadata, and the real-capture regressions in
+`testdata/regression/`, about 2 minutes): `scripts/ci-core.sh`. A capture that stitched or showed
+wrongly on a phone becomes a case there with `scripts/add-regression-session.py`.
+
 The fast loop:
 
 ```sh

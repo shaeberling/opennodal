@@ -21,3 +21,6 @@ testdata/scenes/
 testdata/sessions/
 testdata/out/
 testdata/passta/
+
+# Python
+__pycache__/

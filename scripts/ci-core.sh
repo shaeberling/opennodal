@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Desktop CI for the stitching core: build, unit + end-to-end tests, the
-# synthetic suite with quality gates, and metadata validation with exiftool.
+# synthetic suite with quality gates, metadata validation with exiftool, and
+# the real-capture regressions in testdata/regression.
 #   scripts/ci-core.sh            (needs opencv@4, cmake, ninja, exiftool; fetches deps and test data)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -35,3 +36,6 @@ for f in testdata/out/suite/*/pano.jpg; do
   exiftool -s3 -XMP-GPano:ProjectionType "$f" | grep -q equirectangular || { echo "no GPano in $f"; exit 1; }
 done
 echo "metadata OK"
+
+# Real captures that once went wrong (testdata/regression): stitched and checked against expect.json.
+python3 scripts/real-sessions.py | tee build/real-sessions.md

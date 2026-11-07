@@ -58,6 +58,11 @@ the source (PSNR/SSIM within ±75° latitude, after aligning the two by phase co
 
 `scripts/synthetic-suite.py` runs the standard scenarios; `--only <name>` runs one.
 
+Real phone captures that once went wrong live in `testdata/regression/` (tracked, frames at
+1600 px) with what a correct result must satisfy; `scripts/real-sessions.py` stitches and checks
+them, and `scripts/add-regression-session.py` adds one. See `testdata/regression/README.md`.
+`scripts/ci-core.sh` runs the unit tests, both suites and the metadata checks.
+
 ## Pipeline
 
 | Stage | What it does | Where |
