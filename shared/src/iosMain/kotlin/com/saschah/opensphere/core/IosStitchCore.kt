@@ -6,9 +6,10 @@ import kotlinx.cinterop.DoubleVar
 
 import com.saschah.opensphere.core.native.os_default_stitch_options
 import com.saschah.opensphere.core.native.os_equirect_to_cube
-import com.saschah.opensphere.core.native.os_plan_targets
+import com.saschah.opensphere.core.native.os_plan_targets_v
 import com.saschah.opensphere.core.native.os_prepare_frame
-import com.saschah.opensphere.core.native.os_register_pair
+import com.saschah.opensphere.core.native.os_register_pair_ex
+import com.saschah.opensphere.core.native.os_registration
 import com.saschah.opensphere.core.native.os_sim_capture_jpeg
 import com.saschah.opensphere.core.native.os_sim_close
 import com.saschah.opensphere.core.native.os_sim_open
@@ -45,11 +46,11 @@ private class ProgressBox(val fn: (Double, String) -> Boolean)
 private object CinteropStitchCore : StitchCore {
     override val version: String by lazy { os_version()?.toKString() ?: "?" }
 
-    override fun planTargets(hfovDeg: Double, vfovDeg: Double, overlap: Double, zenithShots: Int, nadirShots: Int): List<PlanTarget> = memScoped {
-        val n = os_plan_targets(hfovDeg, vfovDeg, overlap, zenithShots, nadirShots, null, 0)
+    override fun planTargets(hfovDeg: Double, vfovDeg: Double, overlap: Double, zenithShots: Int, nadirShots: Int, version: Int): List<PlanTarget> = memScoped {
+        val n = os_plan_targets_v(version, hfovDeg, vfovDeg, overlap, zenithShots, nadirShots, null, 0)
         if (n <= 0) return@memScoped emptyList()
         val arr = allocArray<os_target>(n)
-        os_plan_targets(hfovDeg, vfovDeg, overlap, zenithShots, nadirShots, arr, n)
+        os_plan_targets_v(version, hfovDeg, vfovDeg, overlap, zenithShots, nadirShots, arr, n)
         (0 until n).map { i ->
             val t = arr[i]
             PlanTarget(t.yaw_deg, t.pitch_deg, t.row, t.index_in_row)
@@ -104,11 +105,13 @@ private object CinteropStitchCore : StitchCore {
     ): Registration? = memScoped {
         val a = allocArray<DoubleVar>(4)
         val b = allocArray<DoubleVar>(4)
-        val out = allocArray<DoubleVar>(4)
+        val out = alloc<os_registration>()
         qA.toArray().forEachIndexed { i, v -> a[i] = v }
         qBPredicted.toArray().forEachIndexed { i, v -> b[i] = v }
-        val n = os_register_pair(frameA, a, frameB, b, width, height, focalPx, windowDeg, out)
-        if (n <= 0) null else Registration(Quaternion(out[0], out[1], out[2], out[3]), n)
+        val n = os_register_pair_ex(frameA, a, frameB, b, width, height, focalPx, windowDeg, out.ptr)
+        if (n < 0) return@memScoped null
+        val q = if (n > 0) Quaternion(out.q_b[0], out.q_b[1], out.q_b[2], out.q_b[3]) else null
+        Registration(q, n, matches = out.matches, parallaxDeg = out.parallax_deg, parallaxMatches = out.parallax_matches)
     }
 
     override fun openSim(scenePath: String, options: SimOptions): SimScene? = memScoped {

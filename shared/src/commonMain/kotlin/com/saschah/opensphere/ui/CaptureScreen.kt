@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.saschah.opensphere.capture.CaptureSession
 import com.saschah.opensphere.capture.CaptureUiState
 import com.saschah.opensphere.capture.GuideTarget
+import com.saschah.opensphere.capture.ParallaxTip
 import com.saschah.opensphere.capture.SimulatedRig
 import com.saschah.opensphere.capture.ViewMapping
 import com.saschah.opensphere.math.Intrinsics
@@ -68,6 +69,7 @@ import com.saschah.opensphere.platform.createCameraController
 import com.saschah.opensphere.platform.createOrientationSource
 import com.saschah.opensphere.platform.rememberCameraPermission
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
@@ -177,6 +179,10 @@ private fun CaptureContent(
                 }
             }
             Spacer(Modifier.weight(1f))
+            ui.parallaxTip?.let { tip ->
+                ParallaxTipCard(tip, session.canRetake(tip), onRetake = { session.retake(tip) }, onDismiss = { session.dismissTip(tip) })
+                Spacer(Modifier.height(8.dp))
+            }
             val hint = hintFor(ui)
             if (hint != null) {
                 Text(hint, color = Color.White, modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -224,6 +230,37 @@ private fun CaptureContent(
     }
 }
 
+/**
+ * Near and far things did not line up between two shots. Stays a while, then
+ * goes; Retake while the shot is still the last one.
+ */
+@Composable
+private fun ParallaxTipCard(tip: ParallaxTip, canRetake: Boolean, onRetake: () -> Unit, onDismiss: () -> Unit) {
+    LaunchedEffect(tip) {
+        delay(12_000)
+        onDismiss()
+    }
+    Column(
+        Modifier.fillMaxWidth().background(Color(0xE6202020), RoundedCornerShape(12.dp)).padding(14.dp),
+    ) {
+        Text(
+            "Shots ${tip.other} and ${tip.frame} don't line up",
+            color = Color(0xFFFFC66D), style = MaterialTheme.typography.titleSmall,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "Near things moved against far ones by ${kotlin.math.round(tip.degrees * 10) / 10}°: the phone moved " +
+                "instead of turning. Keep the camera in one spot and turn the phone around it; step around it " +
+                "rather than swinging it around you.",
+            color = Color.White, style = MaterialTheme.typography.bodySmall,
+        )
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = onDismiss) { Text("OK", color = Color.White) }
+            if (canRetake) TextButton(onClick = onRetake) { Text("Retake shot ${tip.frame}", color = Color(0xFF8BD9A6)) }
+        }
+    }
+}
+
 private fun hintFor(ui: CaptureUiState): String? {
     val g = ui.guide ?: return null
     if (g.nearest == null) return "All targets captured — tap Stitch"
@@ -268,8 +305,8 @@ private fun CaptureOverlay(
                         topLeft = Offset(c.x - 22.dp.toPx(), c.y - 22.dp.toPx()), size = Size(44.dp.toPx(), 44.dp.toPx()),
                         style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round))
                 }
-                // The countdown, in whole seconds left.
-                g?.countdownS?.let { left ->
+                // The countdown, in whole seconds left (only the long one before the first shot).
+                g?.countdownS?.takeIf { g.holdNs >= 1_000_000_000L }?.let { left ->
                     val label = kotlin.math.ceil(left).toInt().coerceAtLeast(1).toString()
                     val layout = textMeasurer.measure(label, countdownStyle)
                     drawText(layout, topLeft = Offset(c.x - layout.size.width / 2f, c.y - layout.size.height / 2f))

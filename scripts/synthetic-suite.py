@@ -20,7 +20,7 @@ SCENARIOS = [
     ("IMU pessimistic (2 deg iid)", "lilienstein", ["--imu-noise", "2", "--imu-drift", "0"], []),
     ("IMU 5 deg + drift", "canary_wharf", ["--imu-noise", "5", "--imu-drift", "0.4"], []),
     ("gyro bias: yaw drift 4 deg/s", "brown_photostudio_02", ["--yaw-drift-rate", "4"], []),
-    ("two rows, yaw drift 4 deg/s", "brown_photostudio_02", ["--yaw-drift-rate", "4", "--frames", "17", "--no-zenith"], []),
+    ("two rows, yaw drift 4 deg/s", "brown_photostudio_02", ["--yaw-drift-rate", "4", "--frames", "19", "--no-zenith"], []),
     ("no IMU (images only)", "canary_wharf", [], ["--no-imu"]),
     ("parallax 3 cm @ 1.5 m", "brown_photostudio_02", ["--translation", "0.03", "--distance", "1.5"], []),
     ("focus breathing 1%", "lilienstein", ["--breathing", "0.01"], []),

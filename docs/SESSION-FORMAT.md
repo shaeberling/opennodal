@@ -97,7 +97,7 @@ Face pixel `(i, j)` of an `N × N` face, `s = 2(i + 0.5)/N − 1`, `t = 2(j + 0.
     "intrinsics_source": "capture_result",
     "focal_mm": 6.9, "focal_35mm": 26
   },
-  "plan": { "hfov_deg": 54.0, "vfov_deg": 69.0, "overlap": 0.3, "zenith_shots": 1, "nadir_shots": 1 },
+  "plan": { "hfov_deg": 54.0, "vfov_deg": 69.0, "overlap": 0.3, "zenith_shots": 1, "nadir_shots": 1, "version": 2 },
   "exposure_lock": true,
   "north_heading_of_y_deg": 123.4,
   "location": { "lat": 47.37, "lon": 8.54, "alt": 408.0 },
@@ -129,6 +129,7 @@ per-frame values (2920 px focused far, 3249 px at 12 cm). The static value is on
 | `frames[].t_ns` | no | exposure-midpoint timestamp, sensor clock |
 | `frames[].exposure_s`, `iso` | no | used as the prior for gain compensation (exposure × ISO) |
 | `frames[].target` | no | index into the plan's target list, for retakes |
+| `plan.version` | no | which planner made that list (`os_plan_targets_v`); missing means 1. Version 2 gives tilted rows more shots |
 | `exposure_lock` | no | written to GPano `ExposureLockUsed` |
 | `north_heading_of_y_deg` | no | compass heading of world +Y; gives GPano `PoseHeadingDegrees` |
 | `location` | no | written to EXIF GPS when present |

@@ -73,7 +73,7 @@ xcrun simctl io booted screenshot --display=1 shot.png
 xcrun simctl get_app_container booted com.saschah.opensphere data   # sessions are in Documents/sessions
 ```
 
-The autopilot run takes about 40 s on either: 26 simulated frames, a 2048-wide preview stitch,
+The autopilot run takes about 40 s on either: 30 simulated frames, a 2048-wide preview stitch,
 the 8192-wide stitch, the viewer, and a save to the gallery.
 
 ## Things that are easy to lose and hard to diagnose

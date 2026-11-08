@@ -9,16 +9,36 @@
 
 using namespace os;
 
-TEST(planner_default_is_26_shots) {
+TEST(planner_default_is_30_shots) {
   auto t = planTargets(54, 69, 0.3, 1, 1);
-  CHECK(t.size() == 26);
+  CHECK(t.size() == 30);
   int horizon = 0, upper = 0;
   for (auto& x : t) {
     horizon += x.pitch_deg == 0;
     upper += std::abs(x.pitch_deg - 45) < 1e-9;
   }
   CHECK(horizon == 10);
-  CHECK(upper == 7);
+  CHECK(upper == 9);
+  // Version 1 sized the tilted rows at their centre: 7 shots each.
+  CHECK(planTargets(54, 69, 0.3, 1, 1, 1).size() == 26);
+}
+
+TEST(planner_tilted_rows_overlap_where_the_horizon_row_ends) {
+  // A Pixel's 9:16 frame: version 1 planned 9 shots at +-45 deg, 40 deg apart,
+  // which overlapped by 11 deg where the horizon row stops covering.
+  const double h = 42.91, v = 69.88;
+  CHECK(std::abs(yawExtentDeg(h, v, 0, 0) - h) < 1e-6);
+  CHECK(std::abs(yawExtentDeg(h, v, 45, 33) - 51.2) < 0.3);
+  CHECK(yawExtentDeg(h, v, 45, 5) == 0);  // below the frame
+  auto t = planTargets(h, v, 0.3, 1, 1);
+  int upper = 0;
+  for (auto& x : t) upper += std::abs(x.pitch_deg - 45) < 1e-9;
+  CHECK(upper == 11);
+  CHECK(t.size() == 36);
+  // Neighbours in the tilted row now overlap by at least the plan's 30 % at the horizon row's edge.
+  double w = yawExtentDeg(h, v, 45, 33.2);
+  CHECK(w - 360.0 / upper >= 0.3 * w);
+  CHECK(planTargets(h, v, 0.3, 1, 1, 1).size() == 32);
 }
 
 TEST(planner_narrow_lens_gets_five_rows) {
@@ -32,8 +52,10 @@ TEST(planner_narrow_lens_gets_five_rows) {
 
 TEST(c_api_plan_matches) {
   os_target buf[64];
-  CHECK(os_plan_targets(54, 69, 0.3, 1, 1, buf, 64) == 26);
-  CHECK(os_plan_targets(54, 69, 0.3, 1, 1, nullptr, 0) == 26);
+  CHECK(os_plan_targets(54, 69, 0.3, 1, 1, buf, 64) == 30);
+  CHECK(os_plan_targets(54, 69, 0.3, 1, 1, nullptr, 0) == 30);
+  CHECK(os_plan_targets_v(1, 54, 69, 0.3, 1, 1, nullptr, 0) == 26);
+  CHECK(os_plan_targets_v(OS_PLAN_VERSION, 54, 69, 0.3, 1, 1, nullptr, 0) == 30);
 }
 
 TEST(camera_frames_round_trip) {

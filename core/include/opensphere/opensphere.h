@@ -57,6 +57,17 @@ int os_plan_targets(double hfov_deg, double vfov_deg, double overlap,
                     int zenith_shots, int nadir_shots,
                     os_target* out, int max_out);
 
+/**
+ * The plan new sessions record as session.json plan.version. Version 1 sized
+ * each row for overlap at its centre; version 2 at its edge towards the
+ * horizon, where tilted frames are narrowest (more shots in tilted rows).
+ */
+#define OS_PLAN_VERSION 2
+
+/** os_plan_targets for a given plan version (a session keeps the plan it was captured with). */
+int os_plan_targets_v(int version, double hfov_deg, double vfov_deg, double overlap,
+                      int zenith_shots, int nadir_shots, os_target* out, int max_out);
+
 /* ------------------------------------------------------------------------ */
 /* Stitching                                                                 */
 /* ------------------------------------------------------------------------ */
@@ -135,6 +146,25 @@ int os_prepare_frame(const char* frame_path, int width, int height, const os_sti
  */
 int os_register_pair(const char* frame_a, const double q_a[4], const char* frame_b, const double q_b_in[4],
                      int width, int height, double focal_px, double window_deg, double q_b_out[4]);
+
+typedef struct {
+  double q_b[4];          /* b's world_from_device consistent with a and the images (when inliers > 0) */
+  int inliers;            /* matches the rotation explains; 0 = not registered */
+  int matches;            /* candidate matches near the prediction */
+  /* Parallax: how far near things moved against far ones between the shots
+     (90th percentile of the matches showing it, degrees), measured even when
+     the rotation alone could not register the pair; 0 = none seen. */
+  double parallax_deg;
+  int parallax_matches;   /* matches that moved along one baseline */
+} os_registration;
+
+/**
+ * os_register_pair, and what the matches say about parallax: a lens that moved
+ * between the shots (the phone swung about the body, not turned about itself).
+ * Returns the inlier count like os_register_pair; out is filled either way.
+ */
+int os_register_pair_ex(const char* frame_a, const double q_a[4], const char* frame_b, const double q_b_in[4],
+                        int width, int height, double focal_px, double window_deg, os_registration* out);
 
 /* ------------------------------------------------------------------------ */
 /* Simulated camera (desktop tests, emulator / simulator demo mode)          */

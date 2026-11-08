@@ -1,6 +1,7 @@
 package com.saschah.opensphere
 
 import com.saschah.opensphere.capture.AutoShutter
+import com.saschah.opensphere.capture.ShutterRules
 import com.saschah.opensphere.capture.GuideTarget
 import com.saschah.opensphere.capture.ViewMapping
 import com.saschah.opensphere.core.PlanTarget
@@ -121,6 +122,41 @@ class GuidanceTest {
         assertFalse(g.rollOk)
         val gz = s.update(0L, rolled(0.0, 90.0, 40.0), 0.0, listOf(targets[2]))
         assertTrue(gz.rollOk)
+    }
+
+    @Test
+    fun onceLockedAShortExposureFiresQuickly() {
+        val rules = ShutterRules()
+        val s = AutoShutter(rules)
+        // Daylight: 1/550 s at 2900 px. Nothing to settle but the hand.
+        s.pace = rules.lockedPace(1 / 550.0, 2900.0)
+        assertEquals(3.0 * DEG, s.pace.maxRateRadPerS, 1e-12)
+        val q = pose(0.5, 0.3)
+        var t = 0L
+        var firedAt = -1L
+        repeat(100) {
+            val g = s.update(t, q, rateRadPerS = 0.5 * DEG, unfilled = targets)
+            if (g.fire && firedAt < 0) firedAt = t
+            t += 10_000_000L
+        }
+        assertTrue(firedAt in 350_000_000L..400_000_000L, "fired at $firedAt")
+    }
+
+    @Test
+    fun aLongExposureWaitsLongerAndStiller() {
+        val rules = ShutterRules()
+        val short = rules.lockedPace(1 / 500.0, 2900.0)
+        val long = rules.lockedPace(1 / 15.0, 2900.0)
+        assertTrue(long.holdNs > short.holdNs)
+        assertTrue(long.holdNs <= rules.maxLockedHoldNs)
+        assertTrue(long.maxRateRadPerS < short.maxRateRadPerS)
+        assertTrue(long.maxRateRadPerS >= rules.minRateRadPerS)
+        // 1/60 s: 2 px of blur at 2900 px allows about 2.4 deg/s.
+        assertEquals(2.37, rules.lockedPace(1 / 60.0, 2900.0).maxRateRadPerS / DEG, 0.05)
+        // Unknown exposure: a middling hold, no shorter than the locked one.
+        assertTrue(rules.lockedPace(null, 2900.0).holdNs >= rules.lockedHoldNs)
+        // A short simulated hold stays short.
+        assertEquals(300_000_000L, ShutterRules(holdNs = 300_000_000L).lockedPace(1 / 30.0, 2900.0).holdNs)
     }
 
     @Test

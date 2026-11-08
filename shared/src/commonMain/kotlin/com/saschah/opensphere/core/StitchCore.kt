@@ -55,12 +55,28 @@ interface SimScene {
  * The C core, as the shared code sees it. Android implements it over JNI
  * (AndroidNativeCore), iOS over cinterop; tests use a fake.
  */
-/** A frame's orientation (world_from_device) measured against another frame, and the evidence for it. */
-data class Registration(val q: Quaternion, val inliers: Int)
+/**
+ * Frame b measured against frame a: its orientation (world_from_device) when the
+ * images register it ([q] null when they do not), and the parallax between the
+ * two shots, measured either way (os_register_pair_ex).
+ */
+data class Registration(
+    val q: Quaternion?,
+    val inliers: Int,
+    val matches: Int = 0,
+    /** How far near things moved against far ones between the shots, degrees; 0 when none was seen. */
+    val parallaxDeg: Double = 0.0,
+    /** Matches showing that parallax. */
+    val parallaxMatches: Int = 0,
+)
 
 interface StitchCore {
     val version: String
-    fun planTargets(hfovDeg: Double, vfovDeg: Double, overlap: Double, zenithShots: Int, nadirShots: Int): List<PlanTarget>
+    /** The capture plan; [version] is the session's plan version (os_plan_targets_v). */
+    fun planTargets(
+        hfovDeg: Double, vfovDeg: Double, overlap: Double, zenithShots: Int, nadirShots: Int,
+        version: Int = OS_PLAN_VERSION,
+    ): List<PlanTarget>
 
     /**
      * Blocking; call off the main thread. [progress] returns true to cancel.
@@ -82,8 +98,9 @@ interface StitchCore {
     fun prepareFrame(framePath: String, width: Int, height: Int, numThreads: Int = 2): Int
 
     /**
-     * os_register_pair: frame b's orientation as the images see it, given frame a's
-     * ([qA], trusted) and a prediction for b. Null when the two could not be registered.
+     * os_register_pair_ex: frame b's orientation as the images see it, given frame a's
+     * ([qA], trusted) and a prediction for b, and the parallax between them. Its q
+     * is null when the two could not be registered; null only on an error.
      */
     fun registerPair(
         frameA: String, qA: Quaternion, frameB: String, qBPredicted: Quaternion,
@@ -93,6 +110,9 @@ interface StitchCore {
     fun openSim(scenePath: String, options: SimOptions): SimScene?
     fun equirectToCube(equirectPath: String, faceSize: Int, outPrefix: String): Int
 }
+
+/** OS_PLAN_VERSION: the plan new sessions record. */
+const val OS_PLAN_VERSION = 2
 
 const val OS_OK = 0
 const val OS_ERR_ARGS = -1

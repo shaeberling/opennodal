@@ -21,7 +21,9 @@ class CoreBindingTest {
     @Test
     fun planHasTheDocumentedTwentySixShots() {
         val t = core.planTargets(54.0, 69.0, 0.3, 1, 1)
-        assertEquals(26, t.size)
+        assertEquals(30, t.size)
+        // Sessions from before plan versions keep their 26 targets.
+        assertEquals(26, core.planTargets(54.0, 69.0, 0.3, 1, 1, version = 1).size)
         assertEquals(90.0, t.first().pitchDeg)
         assertEquals(-90.0, t.last().pitchDeg)
         assertEquals(10, t.count { it.pitchDeg == 0.0 })

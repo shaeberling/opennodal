@@ -18,7 +18,7 @@ object AndroidNativeCore {
     }
 
     @JvmStatic external fun version(): String
-    @JvmStatic external fun planTargets(hfov: Double, vfov: Double, overlap: Double, zenith: Int, nadir: Int): DoubleArray
+    @JvmStatic external fun planTargets(hfov: Double, vfov: Double, overlap: Double, zenith: Int, nadir: Int, version: Int): DoubleArray
     @JvmStatic external fun stitch(
         sessionDir: String, outputPath: String, opts: IntArray,
         software: String?, debugDir: String?, sink: ProgressSink?,
@@ -38,8 +38,8 @@ object AndroidNativeCore {
 private object JniStitchCore : StitchCore {
     override val version: String by lazy { AndroidNativeCore.version() }
 
-    override fun planTargets(hfovDeg: Double, vfovDeg: Double, overlap: Double, zenithShots: Int, nadirShots: Int): List<PlanTarget> {
-        val flat = AndroidNativeCore.planTargets(hfovDeg, vfovDeg, overlap, zenithShots, nadirShots)
+    override fun planTargets(hfovDeg: Double, vfovDeg: Double, overlap: Double, zenithShots: Int, nadirShots: Int, version: Int): List<PlanTarget> {
+        val flat = AndroidNativeCore.planTargets(hfovDeg, vfovDeg, overlap, zenithShots, nadirShots, version)
         return (0 until flat.size / 4).map { i ->
             PlanTarget(flat[4 * i], flat[4 * i + 1], flat[4 * i + 2].toInt(), flat[4 * i + 3].toInt())
         }
@@ -69,7 +69,9 @@ private object JniStitchCore : StitchCore {
     ): Registration? {
         val r = AndroidNativeCore.registerPair(frameA, qA.toArray(), frameB, qBPredicted.toArray(), width, height, focalPx, windowDeg)
         val n = r[0].toInt()
-        return if (n <= 0) null else Registration(Quaternion(r[1], r[2], r[3], r[4]), n)
+        if (n < 0) return null
+        val q = if (n > 0) Quaternion(r[1], r[2], r[3], r[4]) else null
+        return Registration(q, n, matches = r[7].toInt(), parallaxDeg = r[5], parallaxMatches = r[6].toInt())
     }
 
     override fun openSim(scenePath: String, options: SimOptions): SimScene? {

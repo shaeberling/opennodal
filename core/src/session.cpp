@@ -48,6 +48,7 @@ bool loadSession(const std::string& dir, Session& s, std::string& err) {
       s.plan_overlap = p.value("overlap", 0.3);
       s.plan_zenith = p.value("zenith_shots", 1);
       s.plan_nadir = p.value("nadir_shots", 1);
+      s.plan_version = p.value("version", 1);
     }
     s.exposure_lock = j.value("exposure_lock", false);
     if (j.contains("north_heading_of_y_deg") && !j["north_heading_of_y_deg"].is_null()) {
@@ -104,7 +105,7 @@ bool saveSession(const Session& s, const std::string& dir, std::string& err) {
   if (s.focal_35mm > 0) cam["focal_35mm"] = s.focal_35mm;
   j["camera"] = cam;
   j["plan"] = {{"hfov_deg", s.plan_hfov}, {"vfov_deg", s.plan_vfov}, {"overlap", s.plan_overlap},
-               {"zenith_shots", s.plan_zenith}, {"nadir_shots", s.plan_nadir}};
+               {"zenith_shots", s.plan_zenith}, {"nadir_shots", s.plan_nadir}, {"version", s.plan_version}};
   j["exposure_lock"] = s.exposure_lock;
   if (s.has_heading) j["north_heading_of_y_deg"] = s.north_heading_of_y_deg;
   if (s.has_location) j["location"] = {{"lat", s.lat}, {"lon", s.lon}, {"alt", s.alt}};

@@ -41,11 +41,12 @@ python3 scripts/passta-to-session.py testdata/passta/LunchRoomBlue testdata/sess
 ## The CLI
 
 ```sh
-opensphere plan [hfov vfov overlap]                     # the capture plan (26 shots by default)
+opensphere plan [hfov vfov overlap]                     # the capture plan (30 shots by default)
 opensphere synth <equirect> <session> [options]         # render a virtual handheld capture
 opensphere stitch <session> <out.jpg> [--width 8192] [--preview] [--no-imu] [--voronoi]
                   [--no-photometric] [--no-poles] [--no-nadir] [--keep-yaw] [--debug DIR]
 opensphere eval <session> <report.json> --pano out.jpg --source equirect.jpg
+opensphere register <session> [a b] [--window deg]     # the capture-time registration and its parallax, per pair
 opensphere cube <equirect.jpg> <face_size> <out_prefix>   # honours a GPano crop
 ```
 
@@ -83,24 +84,27 @@ them, and `scripts/add-regression-session.py` adds one. See `testdata/regression
 
 ## Measured
 
-Synthetic suite, 26 frames of 1500x2000 (54° × 67° portrait), 4096-wide output, on an Apple M4
-while other builds were running:
+Synthetic suite, 30 frames of 1500x2000 (54° × 67° portrait, plan version 2), 4096-wide output,
+on an Apple M4 while other builds were running:
 
 | Scenario | Max rot. err (°) | Matched max (°) | IMU max (°) | PSNR (dB) | SSIM | Pairs | Flagged |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| urban baseline | 0.017 | 0.017 | 3.7 | 36.5 | 0.952 | 61 | 0 |
-| indoor studio | 0.707 | 0.022 | 3.7 | 38.5 | 0.980 | 56 | 1 |
-| indoor high contrast | 0.030 | 0.030 | 3.7 | 42.2 | 0.981 | 56 | 0 |
-| nature | 0.030 | 0.030 | 3.7 | 33.0 | 0.945 | 60 | 0 |
-| pure sky | 2.252 | 0.023 | 3.7 | 45.3 | 0.990 | 39 | 8 |
-| exposure steps 1 EV | 0.019 | 0.019 | 3.7 | 26.6 | 0.944 | 60 | 0 |
-| IMU pessimistic (2° iid) | 0.032 | 0.032 | 5.5 | 33.1 | 0.947 | 60 | 0 |
-| IMU 5° + drift | 0.027 | 0.027 | 13.0 | 35.7 | 0.948 | 52 | 0 |
-| no IMU (images only) | 0.017 | 0.017 | 3.7 | 36.6 | 0.952 | 70 | 0 |
-| parallax 3 cm @ 1.5 m | 3.212 | 3.212 | 3.7 | 21.4 | 0.738 | 51 | 2 |
-| focus breathing 1 % | 0.066 | 0.066 | 3.7 | 32.0 | 0.934 | 60 | 0 |
-| lens distortion k1 −0.05 | 0.016 | 0.016 | 3.7 | 36.8 | 0.954 | 61 | 0 |
-| no nadir shot | 0.029 | 0.029 | 3.7 | 33.3 | 0.949 | 53 | 0 |
+| urban baseline | 0.032 | 0.032 | 4.9 | 36.7 | 0.954 | 125 | 0 |
+| indoor studio | 0.022 | 0.022 | 4.9 | 39.1 | 0.982 | 120 | 0 |
+| indoor high contrast | 0.027 | 0.027 | 4.9 | 42.3 | 0.982 | 124 | 0 |
+| nature | 0.055 | 0.055 | 4.9 | 33.5 | 0.951 | 111 | 0 |
+| pure sky | 3.610 | 0.032 | 4.9 | 45.4 | 0.990 | 79 | 0 |
+| exposure steps 1 EV | 0.052 | 0.052 | 4.9 | 27.7 | 0.944 | 123 | 0 |
+| IMU pessimistic (2° iid) | 0.046 | 0.046 | 5.7 | 33.6 | 0.952 | 108 | 0 |
+| IMU 5° + drift | 0.031 | 0.031 | 17.6 | 36.7 | 0.955 | 123 | 0 |
+| gyro bias: yaw drift 4°/s | 0.019 | 0.019 | 178.3 | 39.3 | 0.982 | 120 | 0 |
+| two rows, yaw drift 4°/s | 0.015 | 0.015 | 178.3 | 37.2 | 0.976 | 56 | 0 |
+| no IMU (images only) | 0.033 | 0.033 | 4.9 | 36.6 | 0.954 | 127 | 0 |
+| parallax 3 cm @ 1.5 m | 3.696 | 3.696 | 4.9 | 23.2 | 0.786 | 110 | 3 |
+| focus breathing 1 % | 0.059 | 0.059 | 4.9 | 33.6 | 0.952 | 110 | 0 |
+| lens distortion k1 −0.05 | 0.021 | 0.021 | 4.9 | 36.5 | 0.953 | 121 | 0 |
+| no nadir shot | 0.043 | 0.043 | 4.9 | 33.5 | 0.951 | 102 | 0 |
+| Voronoi seams | 0.032 | 0.032 | 4.9 | 36.7 | 0.954 | 125 | 0 |
 
 - **M0 gate, rotation error < 0.1°:** met for every frame that has matches. Frames with nothing to
   match (a pure sky, a blank floor) sit at the IMU's accuracy and are reported `unmatched`.

@@ -15,6 +15,7 @@
 #include "cube.h"
 #include "feature_extractor.h"
 #include "matching.h"
+#include "parallax.h"
 #include "metadata.h"
 #include "pipeline.h"
 #include "rotation_solver.h"
@@ -28,7 +29,13 @@ const char* os_version(void) { return OPENSPHERE_VERSION; }
 
 int os_plan_targets(double hfov_deg, double vfov_deg, double overlap, int zenith_shots,
                     int nadir_shots, os_target* out, int max_out) {
-  auto t = planTargets(hfov_deg, vfov_deg, overlap, zenith_shots, nadir_shots);
+  return os_plan_targets_v(OS_PLAN_VERSION, hfov_deg, vfov_deg, overlap, zenith_shots, nadir_shots, out, max_out);
+}
+
+int os_plan_targets_v(int version, double hfov_deg, double vfov_deg, double overlap, int zenith_shots,
+                      int nadir_shots, os_target* out, int max_out) {
+  static_assert(OS_PLAN_VERSION == kPlanVersion, "the C API and the planner name the same version");
+  auto t = planTargets(hfov_deg, vfov_deg, overlap, zenith_shots, nadir_shots, std::clamp(version, 1, kPlanVersion));
   for (int i = 0; i < (int)t.size() && i < max_out && out; ++i) {
     out[i].yaw_deg = t[i].yaw_deg;
     out[i].pitch_deg = t[i].pitch_deg;
@@ -179,8 +186,19 @@ int os_prepare_frame(const char* frame_path, int width, int height, const os_sti
 
 int os_register_pair(const char* frame_a, const double q_a[4], const char* frame_b, const double q_b_in[4],
                      int width, int height, double focal_px, double window_deg, double q_b_out[4]) {
-  if (!frame_a || !frame_b || !q_a || !q_b_in || !q_b_out || width <= 0 || height <= 0 || focal_px <= 0)
+  if (!q_b_out) return OS_ERR_ARGS;
+  os_registration r;
+  int n = os_register_pair_ex(frame_a, q_a, frame_b, q_b_in, width, height, focal_px, window_deg, &r);
+  if (n > 0) std::copy(r.q_b, r.q_b + 4, q_b_out);
+  return n;
+}
+
+int os_register_pair_ex(const char* frame_a, const double q_a[4], const char* frame_b, const double q_b_in[4],
+                        int width, int height, double focal_px, double window_deg, os_registration* out) {
+  if (!frame_a || !frame_b || !q_a || !q_b_in || !out || width <= 0 || height <= 0 || focal_px <= 0)
     return OS_ERR_ARGS;
+  std::memset(out, 0, sizeof(*out));
+  out->q_b[0] = 1;
   try {
     os_stitch_options o;
     os_default_stitch_options(&o);
@@ -230,18 +248,36 @@ int os_register_pair(const char* frame_a, const double q_a[4], const char* frame
         auto rg = solve(mg);
         if (strong(rg, mg.size()) && angleBetween(rg.R, pred) < window + deg2rad(5)) {
           best = rg;
+          m = std::move(mg);
           ok = true;
         }
       }
     }
+    out->matches = (int)m.size();
+    // Parallax shows as matches the rotation leaves behind, all along one
+    // baseline's epipolar lines. With much of it the rotation alone may not
+    // register the pair at all, so measure it whether or not it did.
+    if (m.size() >= 20) {
+      std::vector<Vec3> ra(m.size()), rb(m.size());
+      for (size_t k = 0; k < m.size(); ++k) {
+        ra[k] = A.rays[m[k].first];
+        rb[k] = B.rays[m[k].second];
+      }
+      // Against the best rotation, or the prediction when no rotation explains much.
+      const Mat3& ref = best.inliers.size() >= 8 ? best.R : pred;
+      ParallaxEstimate p = measureParallax(ra, rb, ref, thr, std::min(window, deg2rad(8)));
+      out->parallax_deg = rad2deg(p.magnitudeRad);
+      out->parallax_matches = p.moving;
+    }
     if (!ok) return 0;
     // R_b = R_a * R_ba^T, with R_ba = R_b^T R_a.
     Quat qb = worldFromDevice(Ra * best.R.transpose());
-    q_b_out[0] = qb.w();
-    q_b_out[1] = qb.x();
-    q_b_out[2] = qb.y();
-    q_b_out[3] = qb.z();
-    return (int)best.inliers.size();
+    out->q_b[0] = qb.w();
+    out->q_b[1] = qb.x();
+    out->q_b[2] = qb.y();
+    out->q_b[3] = qb.z();
+    out->inliers = (int)best.inliers.size();
+    return out->inliers;
   } catch (...) {
     return OS_ERR_INTERNAL;
   }

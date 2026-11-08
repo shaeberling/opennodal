@@ -60,10 +60,10 @@ JNIEXPORT jstring JNICALL JNI_FN(version)(JNIEnv* env, jclass) {
 }
 
 JNIEXPORT jdoubleArray JNICALL JNI_FN(planTargets)(JNIEnv* env, jclass, jdouble hfov, jdouble vfov,
-                                                    jdouble overlap, jint zenith, jint nadir) {
-  int n = os_plan_targets(hfov, vfov, overlap, zenith, nadir, nullptr, 0);
+                                                    jdouble overlap, jint zenith, jint nadir, jint version) {
+  int n = os_plan_targets_v(version, hfov, vfov, overlap, zenith, nadir, nullptr, 0);
   std::vector<os_target> t(n > 0 ? n : 0);
-  if (n > 0) os_plan_targets(hfov, vfov, overlap, zenith, nadir, t.data(), n);
+  if (n > 0) os_plan_targets_v(version, hfov, vfov, overlap, zenith, nadir, t.data(), n);
   std::vector<jdouble> flat;
   flat.reserve(t.size() * 4);
   for (const auto& x : t) {
@@ -141,18 +141,20 @@ JNIEXPORT jint JNICALL JNI_FN(prepareFrame)(JNIEnv* env, jclass, jstring path, j
   return os_prepare_frame(p.c_str(), width, height, &o);
 }
 
-// Returns {inliers, w, x, y, z}; inliers <= 0 means not registered.
+// Returns {inliers, w, x, y, z, parallax_deg, parallax_matches, matches}; inliers <= 0 means not registered.
 JNIEXPORT jdoubleArray JNICALL JNI_FN(registerPair)(JNIEnv* env, jclass, jstring frameA, jdoubleArray qA,
                                                      jstring frameB, jdoubleArray qB, jint width, jint height,
                                                      jdouble focalPx, jdouble windowDeg) {
-  double a[4], b[4], out[4] = {1, 0, 0, 0};
+  double a[4], b[4];
   env->GetDoubleArrayRegion(qA, 0, 4, a);
   env->GetDoubleArrayRegion(qB, 0, 4, b);
   std::string pa = str(env, frameA), pb = str(env, frameB);
-  int n = os_register_pair(pa.c_str(), a, pb.c_str(), b, width, height, focalPx, windowDeg, out);
-  jdoubleArray r = env->NewDoubleArray(5);
-  double v[5] = {(double)n, out[0], out[1], out[2], out[3]};
-  env->SetDoubleArrayRegion(r, 0, 5, v);
+  os_registration out;
+  int n = os_register_pair_ex(pa.c_str(), a, pb.c_str(), b, width, height, focalPx, windowDeg, &out);
+  jdoubleArray r = env->NewDoubleArray(8);
+  double v[8] = {(double)n, out.q_b[0], out.q_b[1], out.q_b[2], out.q_b[3], out.parallax_deg,
+                 (double)out.parallax_matches, (double)out.matches};
+  env->SetDoubleArrayRegion(r, 0, 8, v);
   return r;
 }
 

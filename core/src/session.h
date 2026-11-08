@@ -29,6 +29,7 @@ struct Session {
   double focal_mm = 0, focal_35mm = 0;
   double plan_hfov = 0, plan_vfov = 0, plan_overlap = 0.3;
   int plan_zenith = 1, plan_nadir = 1;
+  int plan_version = 1;  // session.json plan.version; sessions from before it was recorded used version 1
   bool exposure_lock = false;
   bool has_heading = false;
   double north_heading_of_y_deg = 0;

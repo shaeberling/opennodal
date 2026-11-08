@@ -7,6 +7,7 @@
 
 int cmdSynth(int argc, char** argv);
 int cmdEval(int argc, char** argv);
+int cmdRegister(int argc, char** argv);
 
 static int cmdPlan(int argc, char** argv) {
   double hfov = argc > 0 ? atof(argv[0]) : 54, vfov = argc > 1 ? atof(argv[1]) : 69;
@@ -26,7 +27,8 @@ static int usage() {
           "  stitch <session_dir> <out.jpg> [--width N] [--preview] [--no-imu] [--voronoi]\n"
           "         [--no-photometric] [--no-poles] [--no-nadir] [--no-deghost] [--keep-yaw] [--no-reuse] [--debug DIR]\n"
           "  eval <session_dir> <report.json> [--pano out.jpg --source equirect]\n"
-          "  cube <equirect.jpg> <face_size> <out_prefix>\n");
+          "  cube <equirect.jpg> <face_size> <out_prefix>\n"
+          "  register <session_dir> [a b] [--window deg]   the capture-time registration, with parallax\n");
   return 2;
 }
 
@@ -76,6 +78,7 @@ int main(int argc, char** argv) {
   if (c == "stitch") return cmdStitch(argc - 2, argv + 2);
   if (c == "eval") return cmdEval(argc - 2, argv + 2);
   if (c == "cube") return cmdCube(argc - 2, argv + 2);
+  if (c == "register") return cmdRegister(argc - 2, argv + 2);
   if (c == "--version") { printf("%s\n", os_version()); return 0; }
   return usage();
 }

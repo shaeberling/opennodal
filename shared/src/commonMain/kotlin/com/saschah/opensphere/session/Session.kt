@@ -40,6 +40,8 @@ data class SessionPlan(
     val overlap: Double,
     @SerialName("zenith_shots") val zenithShots: Int,
     @SerialName("nadir_shots") val nadirShots: Int,
+    /** Which planner made the targets; sessions from before it was recorded used version 1. */
+    val version: Int = 1,
 )
 
 @Serializable

@@ -185,7 +185,9 @@ TEST(partial_circle_keeps_everything_that_was_covered) {
     std::ifstream in(dir + "/session.json");
     j = nlohmann::json::parse(in);
   }
-  const std::set<int> keep = {3, 4, 5, 8, 9, 10, 16, 17, 21};
+  // Plan version 2 for 54 x 68 deg: up row 1-9 (40 deg apart), horizon 10-19 (36 deg), down row 20-28.
+  // Keep yaw -40..40 above, -72..72 at the horizon, 0 below: about 200 deg of the circle.
+  const std::set<int> keep = {4, 5, 6, 10, 11, 12, 18, 19, 24};
   auto frames = nlohmann::json::array();
   for (auto& f : j["frames"])
     if (f.contains("target") && keep.count((int)f["target"])) frames.push_back(f);

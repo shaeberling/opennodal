@@ -56,6 +56,7 @@ add_library(opensphere_core STATIC
   src/deghost.cpp
   src/feature_extractor.cpp
   src/matching.cpp
+  src/parallax.cpp
   src/memory.cpp
   src/metadata.cpp
   src/photometric.cpp
@@ -97,7 +98,7 @@ if(APPLE AND _mobile)
 endif()
 
 if(OPENSPHERE_BUILD_TOOLS)
-  add_executable(opensphere cli/main.cpp cli/synth.cpp cli/eval.cpp)
+  add_executable(opensphere cli/main.cpp cli/synth.cpp cli/eval.cpp cli/register.cpp)
   target_include_directories(opensphere PRIVATE src ${OPENSPHERE_ROOT}/third_party/eigen ${OPENSPHERE_ROOT}/third_party/nlohmann)
   target_compile_definitions(opensphere PRIVATE EIGEN_MPL2_ONLY)
   target_link_libraries(opensphere PRIVATE opensphere_core)

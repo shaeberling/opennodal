@@ -57,7 +57,7 @@ int synthesize(const std::string& scenePath, const std::string& outDir, const Sy
   const double hfov = deg2rad(o.hfov);
   const double f = (o.width / 2.0) / std::tan(hfov / 2);
   const double vfov = 2 * std::atan((o.height / 2.0) / f);
-  auto targets = planTargets(o.hfov, rad2deg(vfov), o.overlap, o.zenith, o.nadir);
+  auto targets = planTargets(o.hfov, rad2deg(vfov), o.overlap, o.zenith, o.nadir, kPlanVersion);
   std::mt19937_64 rng(o.seed);
   std::normal_distribution<double> unit(0, 1);
   Session s;
@@ -76,6 +76,7 @@ int synthesize(const std::string& scenePath, const std::string& outDir, const Sy
   s.plan_overlap = o.overlap;
   s.plan_zenith = o.zenith;
   s.plan_nadir = o.nadir;
+  s.plan_version = kPlanVersion;
   s.exposure_lock = o.exposureSigmaEv == 0;
   s.has_heading = true;
   s.north_heading_of_y_deg = 30.0;

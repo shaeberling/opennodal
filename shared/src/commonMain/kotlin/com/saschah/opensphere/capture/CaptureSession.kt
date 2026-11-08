@@ -2,6 +2,7 @@ package com.saschah.opensphere.capture
 
 import androidx.compose.ui.graphics.ImageBitmap
 import com.saschah.opensphere.APP_VERSION
+import com.saschah.opensphere.core.OS_PLAN_VERSION
 import com.saschah.opensphere.core.PlanTarget
 import com.saschah.opensphere.core.StitchCore
 import com.saschah.opensphere.math.Intrinsics
@@ -47,6 +48,21 @@ data class PlacedFrame(
     val thumbnail: ImageBitmap?,
 )
 
+/**
+ * Two shots whose near and far things did not line up: the lens moved between
+ * them. Shown as a tip on how to hold the phone, with a retake while the frame
+ * is still the last one.
+ */
+data class ParallaxTip(
+    /** Session frame index of the newer shot (0-based). */
+    val frameIndex: Int,
+    /** The two shots, as numbered on screen (1-based). */
+    val frame: Int,
+    val other: Int,
+    val degrees: Double,
+    val tNs: Long,
+)
+
 data class CaptureUiState(
     val guide: GuideState? = null,
     val orientation: Quaternion? = null,
@@ -56,6 +72,7 @@ data class CaptureUiState(
     val message: String? = null,
     /** Frames this run took that Undo can still remove. */
     val undoable: Int = 0,
+    val parallaxTip: ParallaxTip? = null,
 )
 
 /**
@@ -84,9 +101,11 @@ class CaptureSession(
     val drift = YawDrift()
     /** Frames of this run registered by the images: frame index -> world_from_device. */
     private val vision = HashMap<Int, Quaternion>()
-    // A 2 s countdown before each shot keeps real photos sharp; the simulated
-    // camera renders sharp frames anyway and the autopilot should stay quick.
-    private val shutter = AutoShutter(if (camera.isSimulated) ShutterRules(holdNs = 300_000_000L) else ShutterRules())
+    // A 2 s countdown before the first shot lets the camera meter and focus
+    // before it locks; after that the hold follows the locked exposure. The
+    // simulated camera renders sharp frames anyway and the autopilot should stay quick.
+    private val rules = if (camera.isSimulated) ShutterRules(holdNs = 300_000_000L) else ShutterRules()
+    private val shutter = AutoShutter(rules)
     /** Guards [vision] and [observations]: the frame preparer and Undo both touch them. */
     private val visionLock = SpinLock()
     /** What [drift] was told per frame index of this run (t, raw, vision), so Undo can replay the rest. */
@@ -142,10 +161,16 @@ class CaptureSession(
         if (started) return
         started = true
         val k = spec.intrinsics
+        // A session keeps the plan it was captured with, so a retake's target
+        // indices still name the same directions.
         val plan = info?.session?.plan
         val hfov = plan?.hfovDeg ?: k.hfovRad.toDeg()
         val vfov = plan?.vfovDeg ?: k.vfovRad.toDeg()
-        val planned: List<PlanTarget> = core.planTargets(hfov, vfov, settings.overlap, settings.zenithShots, settings.nadirShots)
+        val planned: List<PlanTarget> = if (plan != null) {
+            core.planTargets(hfov, vfov, plan.overlap, plan.zenithShots, plan.nadirShots, plan.version)
+        } else {
+            core.planTargets(hfov, vfov, settings.overlap, settings.zenithShots, settings.nadirShots, OS_PLAN_VERSION)
+        }
         targets = planned.mapIndexed { i, t -> GuideTarget(i, t) }
         activeTargets = retakeOnly ?: targets.map { it.index }.toSet()
 
@@ -173,8 +198,9 @@ class CaptureSession(
                 (if (camera.isSimulated) " (simulated camera)" else "") +
                 "; frame ${k.width}x${k.height} f=${k.focalPx} c=(${k.cx}, ${k.cy}) from ${spec.intrinsicsSource}" +
                 ", focal ${spec.focalMm} mm (35 mm: ${spec.focal35mm}), timestamps ${spec.timestampSource}" +
-                "; plan hfov=$hfov vfov=$vfov overlap=${settings.overlap} zenith=${settings.zenithShots} " +
-                "nadir=${settings.nadirShots}: ${targets.size} targets, ${activeTargets.size} active" +
+                "; plan v${info?.session?.plan?.version} hfov=$hfov vfov=$vfov overlap=${info?.session?.plan?.overlap} " +
+                "zenith=${info?.session?.plan?.zenithShots} nadir=${info?.session?.plan?.nadirShots}: " +
+                "${targets.size} targets, ${activeTargets.size} active" +
                 "; ${existingFrames.size} frames already; exposure " +
                 (if (settings.adaptiveExposure) "adaptive" else "locked") +
                 "; motion sensors ${if (orientationSource.available) "available" else "MISSING"}",
@@ -195,7 +221,7 @@ class CaptureSession(
                 cx = k.cx, cy = k.cy, intrinsicsSource = spec.intrinsicsSource,
                 focalMm = spec.focalMm, focal35mm = spec.focal35mm, timestampSource = spec.timestampSource,
             ),
-            plan = SessionPlan(hfov, vfov, settings.overlap, settings.zenithShots, settings.nadirShots),
+            plan = SessionPlan(hfov, vfov, settings.overlap, settings.zenithShots, settings.nadirShots, OS_PLAN_VERSION),
             exposureLock = !settings.adaptiveExposure,
             northHeadingOfYDeg = orientationSource.northHeadingOfYDeg,
         )
@@ -292,6 +318,7 @@ class CaptureSession(
                 store.save(latest.dir, s)
                 info = latest.copy(session = s)
             }
+            pace(shot.exposureS)
             val spec = camera.spec.value
             // On the overlay the frame sits where the drift-corrected IMU puts it,
             // until the images say better (register()).
@@ -320,9 +347,30 @@ class CaptureSession(
     }
 
     /**
+     * The shutter's pace once the camera is locked: a short hold, and as still as
+     * the exposure needs. With adaptive exposure the camera keeps metering, so
+     * each shot still waits a second for it to settle.
+     */
+    private fun pace(exposureS: Double?) {
+        if (!locked) return
+        val focal = info?.session?.camera?.focalPx ?: return
+        val p = rules.lockedPace(exposureS, focal).let {
+            if (settings.adaptiveExposure) it.copy(holdNs = maxOf(it.holdNs, minOf(1_000_000_000L, rules.holdNs))) else it
+        }
+        if (p != shutter.pace) {
+            shutter.pace = p
+            log(
+                "Capture", "shutter: hold ${p.holdNs / 1_000_000} ms, still below ${p.maxRateRadPerS.deg(1)} deg/s " +
+                    "(exposure ${exposureS?.let { "1/" + kotlin.math.round(1 / it).toInt() } ?: "unknown"} s)",
+            )
+        }
+    }
+
+    /**
      * Measures the IMU's drift at a new frame: registers it against the nearest
      * frame this run has already placed by the images, and feeds the result to
-     * [drift]. The first frame is the reference. Runs on the frame preparer.
+     * [drift]. The first frame is the reference. Before that, checks it for
+     * parallax against its nearest neighbour. Runs on the frame preparer.
      */
     private fun register(index: Int, path: String, tNs: Long, raw: Quaternion, cam: SessionCamera) {
         if (!stillThere(index, tNs)) {
@@ -330,6 +378,7 @@ class CaptureSession(
             store.deleteFile((path + ".feat").toPath())
             return
         }
+        checkParallax(index, path, tNs, raw, cam)
         val first = visionLock.withLock {
             if (vision.isEmpty()) {
                 vision[index] = raw
@@ -360,32 +409,38 @@ class CaptureSession(
             val sepDeg = sep * 180 / kotlin.math.PI
             val windowDeg = (4.0 + 3 * sigmaDeg + 0.06 * sepDeg).coerceIn(6.0, 30.0)
             var usedWindow = windowDeg
-            val r = core.registerPair(
-                (dir / other.file).toString(), qj, path, predicted,
-                cam.imageWidth, cam.imageHeight, cam.focalPx, windowDeg,
-            ) ?: run {
+            val pa = (dir / other.file).toString()
+            var r = core.registerPair(pa, qj, path, predicted, cam.imageWidth, cam.imageHeight, cam.focalPx, windowDeg)
+            if (r?.q == null) {
                 // Once more with a wide search before giving up on this pair.
-                usedWindow = (windowDeg * 2.5).coerceAtMost(30.0)
-                if (usedWindow <= windowDeg) null
-                else core.registerPair(
-                    (dir / other.file).toString(), qj, path, predicted,
-                    cam.imageWidth, cam.imageHeight, cam.focalPx, usedWindow,
-                )
-            } ?: continue
-            if (!stillThere(index, tNs)) return
-            visionLock.withLock {
-                vision[index] = r.q
-                observations[index] = Triple(tNs, raw, r.q)
+                val wide = (windowDeg * 2.5).coerceAtMost(30.0)
+                if (wide > windowDeg) {
+                    r = core.registerPair(pa, qj, path, predicted, cam.imageWidth, cam.imageHeight, cam.focalPx, wide)
+                    usedWindow = wide
+                }
             }
-            drift.observe(tNs, raw, r.q)
+            val q = r?.q ?: continue
+            if (!stillThere(index, tNs)) return
+            // With parallax the rotation fits the near things or the far ones,
+            // degrees apart: not a measurement of the gyro, and not a reference
+            // for the frames after it. It still places the frame on the overlay.
+            val trusted = r.parallaxDeg < DRIFT_MAX_PARALLAX_DEG
+            if (trusted) {
+                visionLock.withLock {
+                    vision[index] = q
+                    observations[index] = Triple(tNs, raw, q)
+                }
+                drift.observe(tNs, raw, q)
+            }
             log(
                 "Drift", "frame ${index + 1} vs ${j + 1}: ${r.inliers} inliers (window ${usedWindow.toFloat()} deg), " +
-                    "predicted off by ${com.saschah.opensphere.math.angleBetween(axis, com.saschah.opensphere.math.opticalAxis(r.q)).deg()} deg; " +
+                    "predicted off by ${com.saschah.opensphere.math.angleBetween(axis, com.saschah.opensphere.math.opticalAxis(q)).deg()} deg; " +
+                    (if (trusted) "" else "parallax ${r.parallaxDeg.toFloat()} deg: not used for the drift; ") +
                     "yaw error ${drift.yawError(tNs).deg()} deg ± ${drift.sigmaRad(tNs)?.deg()}, rate ${drift.rateRadPerS?.deg(3)} deg/s",
             )
             // Re-place it on the overlay where the images put it.
             val spec = camera.spec.value ?: return
-            val fixed = frames.getOrNull(index)?.copy(q = r.q.toArray().toList()) ?: return
+            val fixed = frames.getOrNull(index)?.copy(q = q.toArray().toList()) ?: return
             val placed = placedFrame(index, fixed, spec)
             state.value = state.value.copy(
                 frames = state.value.frames.map { if (it.frameIndex == index) placed else it },
@@ -393,6 +448,67 @@ class CaptureSession(
             return
         }
         log("Drift", "frame ${index + 1}: no registration against ${near.map { it.first.key + 1 }} (${vision.size} placed)")
+    }
+
+    /**
+     * Parallax between frame [index] and the nearest frame already taken: near
+     * things that moved against far ones mean the lens moved, and no stitch can
+     * line both up. Measured with the IMU's own orientations for both frames,
+     * which turn alike between two shots seconds apart; above the threshold the
+     * capture screen shows how to hold the phone, and offers a retake.
+     */
+    private fun checkParallax(index: Int, path: String, tNs: Long, raw: Quaternion, cam: SessionCamera) {
+        val dir = info?.dir ?: return
+        val frames = info?.session?.frames ?: return
+        val axis = com.saschah.opensphere.math.opticalAxis(raw)
+        val reach = 1.2 * 2 * kotlin.math.atan(cam.imageHeight / 2.0 / cam.focalPx)
+        val near = frames.withIndex()
+            .filter { it.index != index && it.value.q.size == 4 }
+            .map { it to com.saschah.opensphere.math.angleBetween(axis, com.saschah.opensphere.math.opticalAxis(it.value.q.toQuaternion())) }
+            .filter { it.second < reach }
+            .sortedBy { it.second }
+            .take(2)
+        for ((other, _) in near) {
+            val r = core.registerPair(
+                (dir / other.value.file).toString(), other.value.q.toQuaternion(), path, raw,
+                cam.imageWidth, cam.imageHeight, cam.focalPx, PARALLAX_WINDOW_DEG,
+            ) ?: continue
+            // Too few matches (sky, a blank wall) say nothing either way: try the next neighbour.
+            if (r.matches < 20) continue
+            if (!stillThere(index, tNs)) return
+            val j = other.index
+            val shown = r.parallaxDeg >= TIP_MIN_PARALLAX_DEG && r.parallaxMatches >= TIP_MIN_PARALLAX_MATCHES
+            log(
+                "Parallax", "frame ${index + 1} vs ${j + 1}: ${r.parallaxDeg.toFloat()} deg in ${r.parallaxMatches} of " +
+                    "${r.matches} matches" + if (shown) ": tip shown" else "",
+            )
+            if (shown) {
+                state.value = state.value.copy(
+                    parallaxTip = ParallaxTip(index, index + 1, j + 1, r.parallaxDeg, tNs),
+                )
+            }
+            return
+        }
+    }
+
+    /** The tip's frame can still be retaken: it is this run's last. */
+    fun canRetake(tip: ParallaxTip): Boolean {
+        val frames = info?.session?.frames ?: return false
+        return tip.frameIndex == frames.size - 1 && frames.size > runStart && stillThere(tip.frameIndex, tip.tNs) &&
+            !state.value.capturing
+    }
+
+    /** Removes the tip's frame so the shutter takes its target again. */
+    fun retake(tip: ParallaxTip) {
+        if (!canRetake(tip)) return
+        log("Capture", "retake of frame ${tip.frame} after the parallax tip")
+        dismissTip(tip)
+        undoLast()
+    }
+
+    fun dismissTip(tip: ParallaxTip) {
+        val cur = state.value
+        if (cur.parallaxTip == tip) state.value = cur.copy(parallaxTip = null)
     }
 
     /** Frame [index] is still the one taken at [tNs] (not undone, not replaced by a later shot). */
@@ -437,12 +553,14 @@ class CaptureSession(
                 frames = state.value.frames.filter { it.frameIndex != index },
                 undoable = session.frames.size - runStart,
                 message = null,
+                parallaxTip = state.value.parallaxTip?.takeIf { it.frameIndex != index },
             )
             shutter.reset()
             log("Capture", "undo: frame ${index + 1} (target ${frame.target}, ${frame.file}) removed")
             if (session.frames.size <= runStart && locked) {
                 camera.unlockForSession()
                 locked = false
+                shutter.pace = rules.firstPace
                 log("Capture", "no frames left in this run: exposure, focus and white balance unlocked")
             }
         }
@@ -453,6 +571,22 @@ class CaptureSession(
         val path = info?.dir?.div(f.file)?.toString()
         val thumb = path?.let { decodeImageFile(it, 256) }
         return PlacedFrame(index, f.target, worldFromCamera(q), spec.intrinsics, thumb)
+    }
+
+    private fun List<Double>.toQuaternion() = Quaternion(this[0], this[1], this[2], this[3])
+
+    private companion object {
+        /** A registration with more parallax than this does not measure the gyro. */
+        const val DRIFT_MAX_PARALLAX_DEG = 1.0
+        /** The parallax check's search window: both orientations come from the IMU, seconds apart. */
+        const val PARALLAX_WINDOW_DEG = 8.0
+        /**
+         * The tip shows from this much parallax, in enough matches to be sure:
+         * on recorded captures, pure rotations stay under 0.2 deg (synthetic) and
+         * 1.3 deg (real, held with care); a capture swung about the body reaches 2 to 5.
+         */
+        const val TIP_MIN_PARALLAX_DEG = 1.5
+        const val TIP_MIN_PARALLAX_MATCHES = 15
     }
 
     fun close() {
