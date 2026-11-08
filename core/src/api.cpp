@@ -64,6 +64,7 @@ void os_default_stitch_options(os_stitch_options* o) {
   o->debug_dir = nullptr;
   o->reuse_alignment = 1;
   o->deghost = 1;
+  o->high_quality = 0;
 }
 
 int os_stitch(const char* session_dir, const char* output_path, const os_stitch_options* opts,

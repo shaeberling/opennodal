@@ -51,6 +51,15 @@ fun SettingsScreen(graph: AppGraph, nav: Navigator) {
                     onClick = { graph.settings.update { it.copy(outputWidth = 16384) } }, label = { Text("16K") })
             }
         }
+        SettingRow(
+            "High quality stitching",
+            "Takes more care where the phone moved between shots (near things shifted against far ones): repeating " +
+                "patterns are matched to the right repeat, each photo's correction is spread across the whole photo " +
+                "instead of bent in at the seam, and what is left is corrected in a second pass. Straight edges stay " +
+                "straighter. The full-resolution stitch takes longer; the preview is unchanged.",
+        ) {
+            Switch(s.highQuality, onCheckedChange = { v -> graph.settings.update { it.copy(highQuality = v) } })
+        }
         val auto = s.simulatedCamera == null
         val effective = s.simulatedCamera ?: Platform.isVirtualDevice
         SettingRow("Simulated camera", "Captures inside a bundled panorama instead of using the camera — for emulators and trying the app." +

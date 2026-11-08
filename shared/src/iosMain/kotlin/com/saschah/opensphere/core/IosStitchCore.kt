@@ -75,6 +75,7 @@ private object CinteropStitchCore : StitchCore {
         o.jpeg_quality = options.jpegQuality
         o.num_threads = options.numThreads
         o.max_registration_pixels = options.maxRegistrationPixels
+        o.high_quality = if (options.highQuality) 1 else 0
         options.software?.let { o.software = it.cstr.ptr }
         options.debugDir?.let { o.debug_dir = it.cstr.ptr }
         val cap = 1 shl 20

@@ -45,7 +45,10 @@ fun StitchScreen(graph: AppGraph, nav: Navigator, sessionId: String, visit: Long
         return
     }
     LaunchedEffect(visit) {
-        StitchJobs.startForVisit(visit, graph.core, graph.store, info, settings.outputWidth, previewOnly = launch.previewOnly)
+        StitchJobs.startForVisit(
+            visit, graph.core, graph.store, info, settings.outputWidth, previewOnly = launch.previewOnly,
+            highQuality = settings.highQuality,
+        )
     }
     val st = job?.takeIf { it.sessionId == sessionId }
     // The autopilot goes on to the viewer by itself once there is something to view.
@@ -86,7 +89,9 @@ fun StitchScreen(graph: AppGraph, nav: Navigator, sessionId: String, visit: Long
         val report = st?.report
         if (report != null) {
             val flagged = report.frames.filter { it.flagged }
-            report.software?.let { Text("Stitched with $it", style = MaterialTheme.typography.bodySmall) }
+            report.software?.let {
+                Text("Stitched with $it" + if (report.highQuality) ", high quality" else "", style = MaterialTheme.typography.bodySmall)
+            }
             report.intrinsics?.focalPx?.let { Text("Recovered focal length: ${it.toInt()} px", style = MaterialTheme.typography.bodySmall) }
             if (report.timingsMs.isNotEmpty()) {
                 Text("Timings: " + report.timingsMs.entries.joinToString { "${it.key} ${it.value.toInt()} ms" },

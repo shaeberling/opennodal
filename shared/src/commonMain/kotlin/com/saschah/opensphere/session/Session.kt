@@ -99,6 +99,8 @@ data class StitchReport(
     val error: String? = null,
     /** What stitched it, e.g. "OpenSphere 0.1.3 (da2b32b)". */
     val software: String? = null,
+    /** Stitched with os_stitch_options.high_quality. */
+    @SerialName("high_quality") val highQuality: Boolean = false,
     val output: ReportOutput? = null,
     val intrinsics: ReportIntrinsics? = null,
     val frames: List<ReportFrame> = emptyList(),

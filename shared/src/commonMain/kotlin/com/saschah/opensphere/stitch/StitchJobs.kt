@@ -64,13 +64,17 @@ object StitchJobs {
      */
     fun startForVisit(
         visit: Long, core: StitchCore, store: SessionStore, info: SessionInfo, fullWidth: Int, previewOnly: Boolean = false,
+        highQuality: Boolean = false,
     ) {
         val starts = visitStarts(lastVisit, visit, state.value, info.id)
         lastVisit = visit
-        if (starts) start(core, store, info, fullWidth, previewOnly)
+        if (starts) start(core, store, info, fullWidth, previewOnly, highQuality)
     }
 
-    fun start(core: StitchCore, store: SessionStore, info: SessionInfo, fullWidth: Int, previewOnly: Boolean = false) {
+    fun start(
+        core: StitchCore, store: SessionStore, info: SessionInfo, fullWidth: Int, previewOnly: Boolean = false,
+        highQuality: Boolean = false,
+    ) {
         if (state.value?.running == true) return
         cancelRequested = false
         state.value = StitchJobState(info.id, StitchPhase.PREVIEW)
@@ -80,7 +84,7 @@ object StitchJobs {
                 // The last frames may still be having their features cached.
                 state.value = state.value?.copy(stage = "preparing frames")
                 FramePreparer.awaitIdle()
-                run(core, store, info, fullWidth, previewOnly) { text, f -> work.update(text, f) }
+                run(core, store, info, fullWidth, previewOnly, highQuality) { text, f -> work.update(text, f) }
             } finally {
                 work.end()
             }
@@ -93,12 +97,15 @@ object StitchJobs {
 
     private fun run(
         core: StitchCore, store: SessionStore, info: SessionInfo, fullWidth: Int, previewOnly: Boolean,
-        notify: (String, Double) -> Unit,
+        highQuality: Boolean, notify: (String, Double) -> Unit,
     ) {
         val software = "OpenSphere $APP_VERSION"
         store.prepareViewDir(info)
         val log = SessionLog(info.dir)
-        log.log("Stitch", "start: $software, ${info.session.frames.size} frames, full width $fullWidth" + if (previewOnly) ", preview only" else "")
+        log.log(
+            "Stitch", "start: $software, ${info.session.frames.size} frames, full width $fullWidth" +
+                (if (highQuality) ", high quality" else "") + if (previewOnly) ", preview only" else "",
+        )
         val stages = StageLog(log)
 
         // 1. Preview.
@@ -131,7 +138,7 @@ object StitchJobs {
         // 2. Full resolution.
         val full = core.stitch(
             info.dir.toString(), info.panoPath.toString(),
-            StitchOptions(outputWidth = fullWidth, preview = false, software = software),
+            StitchOptions(outputWidth = fullWidth, preview = false, software = software, highQuality = highQuality),
         ) { f, stage ->
             state.value = state.value?.copy(fraction = f, stage = stage)
             notify("Full resolution: $stage", 0.2 + f * 0.8)

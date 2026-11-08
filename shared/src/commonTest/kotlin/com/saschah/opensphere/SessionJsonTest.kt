@@ -102,6 +102,8 @@ class SessionJsonTest {
         assertEquals("OpenSphere 0.1.0", store.stitchedWith(info))
         store.writeText(info.reportPath, """{"ok":true,"software":"OpenSphere 0.1.3 (da2b32b)"}""")
         assertEquals("OpenSphere 0.1.3 (da2b32b)", store.stitchedWith(info))
+        store.writeText(info.reportPath, """{"ok":true,"software":"OpenSphere 0.1.4 (aa2ee74)","high_quality":true}""")
+        assertEquals("OpenSphere 0.1.4 (aa2ee74), high quality", store.stitchedWith(info))
     }
 
     @Test

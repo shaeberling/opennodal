@@ -91,6 +91,10 @@ typedef struct {
                              same frames (e.g. the preview), skipping registration (default 1) */
   int deghost;            /* 1 = parallax correction: optical flow between overlapping frames
                              moves them to meet at the seams (default 1) */
+  int high_quality;       /* 1 = slower, more care with parallax: repeating texture resolved,
+                             each frame's correction spread across the frame instead of ramped
+                             at the seam, then seams cut again on the corrected frames and what
+                             is left corrected too (default 0; ignored for previews) */
 } os_stitch_options;
 
 /** Fills opts with the defaults described above. */

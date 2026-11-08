@@ -199,6 +199,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
   const std::string software = o.software ? o.software : std::string("OpenSphere ") + OPENSPHERE_VERSION;
   rep["software"] = software;
   rep["core_version"] = OPENSPHERE_VERSION;
+  rep["high_quality"] = o.high_quality != 0 && o.preview == 0;
   auto fail = [&](int code, const std::string& msg) {
     rep["error"] = msg;
     reportJson = rep.dump();
@@ -252,6 +253,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     const bool useImu = o.use_imu_prior != 0;
     const bool deghostOn = o.deghost != 0 && !getenv("OS_NO_DEGHOST");
     const bool preview = o.preview != 0;
+    const bool hq = o.high_quality != 0 && !preview;
 
     Intrinsics K;
     K.f = S.focal_px;
@@ -1053,12 +1055,58 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
     };
     if (deghostOn) {
       DeghostStats ds;
-      std::vector<cv::Mat> f = deghostFields(swp, sc, labelsLocal, &ds);
+      std::vector<cv::Mat> f = deghostFields(swp, sc, labelsLocal, &ds, hq);
+      rep["deghost"] = {{"main", deghostReport(ds, Ws)}};
+      if (hq) {
+        // Second pass: the frames warped again through the first correction,
+        // the seams cut again where the corrected frames agree, and what is
+        // left of the parallax measured and corrected on top. What is left is
+        // small, so repeating texture can no longer pull the flow a period off.
+        std::vector<Warped> sw2(N);
+        cv::parallel_for_(cv::Range(0, (int)swIdx.size()), [&](const cv::Range& r) {
+          for (int k = r.start; k < r.end; ++k) {
+            const int i = swIdx[k];
+            WarpParams wp;
+            wp.R = frames[i].R;
+            wp.K = Ks;
+            wp.K.f *= frames[i].focalScale;
+            wp.cubic = false;
+            for (int ch = 0; ch < 3; ++ch) wp.gain[ch] = corr[i][ch];
+            std::copy(vig, vig + 3, wp.vig);
+            if (!f[k].empty()) {
+              wp.shift = &f[k];
+              wp.shiftRoi = swp[k]->fp.roi;
+              wp.shiftScale = 1;
+            }
+            sw2[i] = warpFrame(small[i], sc, wp, swp[k]->fp, kWarpEdgeDist);
+          }
+        });
+        std::vector<const Warped*> swp2;
+        for (int i : swIdx) swp2.push_back(&sw2[i]);
+        // The first warps are done with: keep their footprints, free their pixels.
+        for (int i : swIdx) {
+          sw[i].img.release();
+          sw[i].mask.release();
+          sw[i].edgeDist.release();
+          sw[i].r2.release();
+        }
+        // The seams stay where they are: cut again on the corrected frames they
+        // wander to where the first correction did not align them (it aligns
+        // only at the seams it was made for), and new breaks appear there.
+        DeghostStats ds2;
+        std::vector<cv::Mat> f2 = deghostFields(swp2, sc, labelsLocal, &ds2, true);
+        for (size_t k = 0; k < f.size(); ++k) {
+          if (f2[k].empty()) continue;
+          if (f[k].empty()) f[k] = f2[k];
+          else if (f[k].size() == f2[k].size()) f[k] += f2[k];
+        }
+        rep["deghost"]["main"]["high_quality"] = true;
+        rep["deghost"]["main"]["residual"] = deghostReport(ds2, Ws);
+      }
       for (size_t k = 0; k < swIdx.size(); ++k) {
         shiftMain[swIdx[k]] = f[k];
         shiftMainRoi[swIdx[k]] = swp[k]->fp.roi;
       }
-      rep["deghost"] = {{"main", deghostReport(ds, Ws)}};
       lap("deghost");
     }
     // Map local labels back to frame indices.
@@ -1080,6 +1128,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
                                                   : cv::Vec3b((l * 97) % 256, (l * 57 + 80) % 256, (l * 31 + 160) % 256);
         }
       cv::imwrite(std::string(o.debug_dir) + "/labels.png", vis);
+      cv::imwrite(std::string(o.debug_dir) + "/labels16.png", labels);  // frame index per pixel, 65535 = none
     }
 
     // Polar caps: blended again in a gnomonic projection, where seams and
@@ -1127,7 +1176,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
         cap.shiftRoi.resize(N);
         if (deghostOn) {
           DeghostStats ds;
-          std::vector<cv::Mat> f = deghostFields(cwp, cap.small, local, &ds);
+          std::vector<cv::Mat> f = deghostFields(cwp, cap.small, local, &ds, hq);
           for (size_t k = 0; k < cIdx.size(); ++k) {
             cap.shift[cIdx[k]] = f[k];
             cap.shiftRoi[cIdx[k]] = cwp[k]->fp.roi;

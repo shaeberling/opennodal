@@ -99,6 +99,11 @@ JNIEXPORT jint JNICALL JNI_FN(stitch)(JNIEnv* env, jclass, jstring sessionDir, j
     o.jpeg_quality = v[9];
     o.num_threads = v[10];
     o.max_registration_pixels = v[11];
+    if (env->GetArrayLength(opts) >= 13) {
+      jint hq = 0;
+      env->GetIntArrayRegion(opts, 12, 1, &hq);
+      o.high_quality = hq;
+    }
   }
   std::string sw = str(env, software), dbg = str(env, debugDir);
   if (software) o.software = sw.c_str();

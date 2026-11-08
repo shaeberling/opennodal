@@ -145,7 +145,7 @@ Written by `os_stitch` (also returned in its buffer):
 ```json
 {
   "ok": true,
-  "software": "OpenSphere 0.1.3 (da2b32b)", "core_version": "0.1.3",
+  "software": "OpenSphere 0.1.3 (da2b32b)", "core_version": "0.1.3", "high_quality": false,
   "output": { "width": 8192, "height": 4096, "cropped_top": 0, "cropped_height": 4096 },
   "intrinsics": { "focal_px": 3101.7, "k1": -0.012, "k2": 0.003 },
   "frames": [ { "index": 0, "target": 8, "matches": 812, "flow_matches": 140, "rms_deg": 0.04, "rms_px": 1.1,
@@ -171,5 +171,8 @@ tied it to frames features could not (`rms_*` is from the features where there a
 than the capture's median (the lens moved more than in the other shots, or motion blur);
 `unmatched` means neither features nor flow tied it to a neighbour (blank sky or wall), so it sits
 where the IMU put it. `deghost.*.mean_flow_px` is how far apart overlapping frames still were
-before the parallax correction, in pixels of that canvas: the stitch's alignment quality. The app offers a retake of its `target`. `q` is the frame's
+before the parallax correction, in pixels of that canvas: the stitch's alignment quality. A
+`high_quality` stitch adds `deghost.main.residual`, the same measured again after the first
+correction (at the same seams), and `high_quality: true` at the top; the app shows it beside the
+software. The app offers a retake of its `target`. `q` is the frame's
 final world_from_device in the output panorama's frame.

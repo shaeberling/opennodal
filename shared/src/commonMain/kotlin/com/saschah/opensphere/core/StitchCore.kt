@@ -21,11 +21,13 @@ data class StitchOptions(
     val maxRegistrationPixels: Int = 1_200_000,
     val software: String? = null,
     val debugDir: String? = null,
+    /** os_stitch_options.high_quality: more care with parallax, slower (ignored for previews). */
+    val highQuality: Boolean = false,
 ) {
     fun toIntArray() = intArrayOf(
         outputWidth, if (preview) 1 else 0, if (recenterYaw) 1 else 0, if (useImuPrior) 1 else 0,
         seamMode, if (photometric) 1 else 0, blendBands, if (poleBlend) 1 else 0, if (fillNadir) 1 else 0,
-        jpegQuality, numThreads, maxRegistrationPixels,
+        jpegQuality, numThreads, maxRegistrationPixels, if (highQuality) 1 else 0,
     )
 }
 

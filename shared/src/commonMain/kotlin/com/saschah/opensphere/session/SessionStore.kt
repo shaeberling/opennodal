@@ -93,7 +93,9 @@ class SessionStore(val root: Path, private val fs: FileSystem = FileSystem.SYSTE
         val panos = listOf(info.panoPath, info.previewPath).filter { fs.exists(it) }
         if (panos.isEmpty()) return null
         try {
-            readText(info.reportPath)?.let { StitchReport.parse(it)?.software }?.let { return it }
+            readText(info.reportPath)?.let { StitchReport.parse(it) }?.let { r ->
+                r.software?.let { return if (r.highQuality) "$it, high quality" else it }
+            }
             for (p in panos) {
                 val n = minOf(fs.metadata(p).size ?: 0L, 256L * 1024)
                 val head = fs.read(p) { readByteString(n) }.utf8()

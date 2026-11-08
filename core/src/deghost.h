@@ -26,8 +26,12 @@ struct DeghostStats {
 // frames: warps on canvas c with masks (as findSeams got them); labels: findSeams'
 // result for them (indices into frames). Returns one displacement field per frame
 // over its footprint on c (CV_32FC2, canvas pixels; empty if it has no overlaps).
+// hq (high quality): flow over repeating texture moved to the repeat its
+// unambiguous surroundings agree with; untrusted flow filled from the nearest
+// trusted at a few scales; and half the flow held at each seam and spread across
+// the whole frame (Laplace) instead of ramped over a few degrees around the seam.
 std::vector<cv::Mat> deghostFields(const std::vector<const Warped*>& frames, const Canvas& c,
-                                   const cv::Mat& labels, DeghostStats* stats = nullptr);
+                                   const cv::Mat& labels, DeghostStats* stats = nullptr, bool hq = false);
 
 // Correspondences from optical flow between overlapping frames on canvas c: for
 // frames a < b, canvas points of a's content and where the same content lies in

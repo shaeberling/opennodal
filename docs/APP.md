@@ -70,7 +70,10 @@ cells behind the eye can be skipped.
 
 A stitch belongs to a visit to the stitch screen (`Screen.Stitch.visit`): the screen starts it
 once, so coming back from the viewer shows the finished stitch instead of stitching again, and
-*Stitch* on Home is a new visit that does. *Photos* (Home, the stitch screen, the viewer) shows the
+*Stitch* on Home is a new visit that does. With *High quality stitching* on (Settings) the full
+stitch passes `high_quality` (see CORE.md, Parallax): slower, straighter edges where the phone
+moved between shots; the preview is unchanged, and the stitch says "high quality" beside its
+software. *Photos* (Home, the stitch screen, the viewer) shows the
 session's frames as the camera took them, with the last stitch's misalignment flags, where each
 looked (yaw, pitch) and its exposure; tap for full screen, swipe between them, pinch or double-tap
 to zoom.
