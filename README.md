@@ -2,6 +2,9 @@
 
 **Shoot a full 360° photo sphere with your phone, and stitch it right on the phone.**
 
+**Runs on Android and iOS.** One app, written once in Kotlin and Compose Multiplatform over a shared
+C++ stitching core, tested on a Pixel 11 Pro XL and an iPhone 16e.
+
 OpenNodal guides a handheld capture of the whole sphere, 360° around and from straight up to
 straight down, then stitches it on the device into an equirectangular JPEG with Photo Sphere
 (GPano) metadata. Google Photos and other 360° viewers open the result as a sphere. No cloud and no
@@ -11,6 +14,8 @@ The name comes from the *nodal point*: the centre of the lens. A sphere stitches
 phone turns around its lens rather than around you, and the app is built around helping you do
 exactly that.
 
+![Android](https://img.shields.io/badge/Android-supported-3DDC84?logo=android&logoColor=white)
+![iOS](https://img.shields.io/badge/iOS-supported-000000?logo=apple&logoColor=white)
 [![CI](https://github.com/shaeberling/opennodal/actions/workflows/ci.yml/badge.svg)](https://github.com/shaeberling/opennodal/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/shaeberling/opennodal?include_prereleases)](https://github.com/shaeberling/opennodal/releases)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
@@ -32,7 +37,8 @@ exactly that.
 
 Android: download the APK from the [latest release](https://github.com/shaeberling/opennodal/releases)
 and open it on the phone (you'll need to allow installs from your browser or file manager).
-OpenNodal is pre-1.0 and changes quickly. The iOS app builds from source but isn't distributed yet.
+iOS: not on the App Store or TestFlight yet. Build it from source with Xcode and run it on your own
+iPhone (see below). OpenNodal is pre-1.0 and changes quickly.
 
 ## Build from source
 
@@ -52,6 +58,9 @@ scripts/build-opencv.sh all
 xcodebuild -project iosApp/OpenNodal.xcodeproj -scheme OpenNodal \
   -destination 'platform=iOS Simulator,name=iPhone Duo' -derivedDataPath build/ios-dd build
 ```
+
+On your own iPhone: open `iosApp/OpenNodal.xcodeproj` in Xcode, pick your team under *Signing &
+Capabilities* (a free Apple ID works; its builds run for 7 days), choose the phone and press Run.
 
 On an emulator or simulator the app uses a simulated camera inside a test panorama. Launch it with
 `--ez autopilot true` (Android) or `--autopilot` (iOS) and it captures, stitches, shows and saves a
