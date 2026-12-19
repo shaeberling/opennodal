@@ -1,8 +1,12 @@
 # Real-capture regressions
 
 Captures from real phones that once stitched or displayed wrongly, kept so CI stitches them on
-every run (`scripts/ci-core.sh` → `scripts/real-sessions.py`). Unlike the rest of `testdata/`,
-this directory is tracked.
+every run (`scripts/ci-core.sh` → `scripts/real-sessions.py`).
+
+**The cases are not in git.** They are photos of real places with their sensor and capture logs,
+so `.gitignore` keeps everything here but this README out of the repository, and they live only on
+the machines that have them; a fresh clone runs no real-capture regressions. A case may be committed
+only once every photo in it has been cleared to share (then `git add -f` it).
 
 Each case is a session directory as the app writes it, slimmed down: frames re-encoded upright at
 1600 px on the long side (the core rescales the intrinsics; both bugs below still reproduce at that
@@ -58,4 +62,3 @@ build the core from before the fix and run `OPENSPHERE_CLI=<that build>/opensphe
 scripts/real-sessions.py --only <name>`. After an intended change in output, refresh a reference
 with `scripts/real-sessions.py --update <name>`.
 
-These are photos of real homes: keep that in mind before this repository goes anywhere public.

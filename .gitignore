@@ -22,5 +22,13 @@ testdata/sessions/
 testdata/out/
 testdata/passta/
 
+# Real captures (photos of real places, sensor logs, capture logs) never go in git: the
+# regression cases live only on the machines that have them. Only the README is tracked.
+testdata/regression/*
+!testdata/regression/README.md
+# Screenshots of the phone (adb screencap > shot.png) and session exports.
+/*.png
+*.zip
+
 # Python
 __pycache__/

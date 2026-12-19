@@ -159,6 +159,9 @@ def main() -> int:
         if not sessions:
             print(f"no session {args.update or args.only} in {SETS}")
             return 1
+    if not sessions:
+        print(f"no real-capture cases in {SETS} (they are not in git: see its README)")
+        return 0
     failures = 0
     print("| Session | Result | Frames | Yaw span | Pitch | Focal | IoU | Diff | Problems |")
     print("| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
