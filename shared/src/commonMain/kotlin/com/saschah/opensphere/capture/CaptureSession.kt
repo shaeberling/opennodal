@@ -63,6 +63,18 @@ data class ParallaxTip(
     val tNs: Long,
 )
 
+/**
+ * What the camera was locked to for this run, as the run's first frame reports
+ * it: every later frame shares it. Exposure is not locked with adaptive exposure.
+ */
+data class LockedCamera(
+    val exposureS: Double?,
+    val iso: Double?,
+    /** Diopters (1/m); 0 is infinity. */
+    val focusDiopters: Double?,
+    val adaptiveExposure: Boolean,
+)
+
 data class CaptureUiState(
     val guide: GuideState? = null,
     val orientation: Quaternion? = null,
@@ -73,6 +85,8 @@ data class CaptureUiState(
     /** Frames this run took that Undo can still remove. */
     val undoable: Int = 0,
     val parallaxTip: ParallaxTip? = null,
+    /** Null until the run's first frame locks the camera, and again once Undo unlocks it. */
+    val locked: LockedCamera? = null,
 )
 
 /**
@@ -339,6 +353,7 @@ class CaptureSession(
                 frames = if (placed != null) state.value.frames + placed else state.value.frames,
                 message = null,
                 undoable = (info?.session?.frames?.size ?: 0) - runStart,
+                locked = state.value.locked ?: LockedCamera(shot.exposureS, shot.iso, shot.focusDiopters, settings.adaptiveExposure),
             )
             shots.tryEmit(target)
             info?.session?.camera?.let { cam ->
@@ -572,6 +587,7 @@ class CaptureSession(
                 camera.unlockForSession()
                 locked = false
                 shutter.pace = rules.firstPace
+                state.value = state.value.copy(locked = null)
                 log("Capture", "no frames left in this run: exposure, focus and white balance unlocked")
             }
         }

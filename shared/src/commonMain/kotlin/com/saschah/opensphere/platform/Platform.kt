@@ -74,6 +74,8 @@ data class CapturedFrame(
     val lens: String? = null,
     /** Rolling-shutter readout, first row to last, in seconds (null: not reported). */
     val readoutS: Double? = null,
+    /** Where the lens was focused, in diopters (1/m; 0 is infinity; null: not reported). */
+    val focusDiopters: Double? = null,
 ) {
     val ok: Boolean get() = error == null
 }

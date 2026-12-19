@@ -395,6 +395,7 @@ class AndroidCameraController(private val context: Context) : CameraController {
                             ts + (exp ?: 0L) / 2, exp?.let { it / 1e9 }, meta?.iso?.toDouble(),
                             focalPx = meta?.lens?.let { outputFocal(it) }, lens = meta?.lens?.toString(),
                             readoutS = meta?.skewNs?.takeIf { it > 0 }?.let { it / 1e9 },
+                            focusDiopters = meta?.lens?.focusDiopters?.toDouble(),
                         )
                     } catch (e: Exception) {
                         CapturedFrame(ts, error = e.toString())

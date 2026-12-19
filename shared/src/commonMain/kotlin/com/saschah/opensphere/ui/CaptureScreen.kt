@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.saschah.opensphere.capture.CaptureSession
 import com.saschah.opensphere.capture.CaptureUiState
 import com.saschah.opensphere.capture.GuideTarget
+import com.saschah.opensphere.capture.LockedCamera
 import com.saschah.opensphere.capture.ParallaxTip
 import com.saschah.opensphere.capture.SimulatedRig
 import com.saschah.opensphere.capture.ViewMapping
@@ -168,7 +169,10 @@ private fun CaptureContent(
         }
         Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
             Row(verticalAlignment = Alignment.Top) {
-                TextButton(onClick = { nav.back() }) { Text("Close", color = Color.White) }
+                Column {
+                    TextButton(onClick = { nav.back() }) { Text("Close", color = Color.White) }
+                    ui.locked?.let { LockedCameraBadge(it) }
+                }
                 Spacer(Modifier.weight(1f))
                 val total = session.totalTargets
                 val done = ui.filled.size
@@ -228,6 +232,36 @@ private fun CaptureContent(
             },
         )
     }
+}
+
+/** What the camera is locked to, once the run's first shot has locked it. */
+@Composable
+private fun LockedCameraBadge(l: LockedCamera) {
+    val lines = buildList {
+        if (l.adaptiveExposure) add("Exposure auto")
+        else {
+            l.exposureS?.let { add(formatExposure(it)) }
+            l.iso?.let { add("ISO ${kotlin.math.round(it).toInt()}") }
+        }
+        l.focusDiopters?.let { add("Focus ${formatFocus(it)}") }
+        add("WB locked")
+    }
+    Column(
+        Modifier.padding(start = 8.dp, top = 2.dp).background(Color(0x99000000), RoundedCornerShape(8.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+        Text("LOCKED", color = Color(0xFF8BD9A6), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+        for (line in lines) Text(line, color = Color.White, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+private fun formatExposure(s: Double): String =
+    if (s >= 0.3) "${kotlin.math.round(s * 10) / 10} s" else "1/${kotlin.math.round(1 / s).toInt()} s"
+
+private fun formatFocus(diopters: Double): String {
+    if (diopters < 0.05) return "∞"
+    val m = 1 / diopters
+    return if (m < 1) "${kotlin.math.round(m * 100).toInt()} cm" else "${kotlin.math.round(m * 10) / 10} m"
 }
 
 /**
