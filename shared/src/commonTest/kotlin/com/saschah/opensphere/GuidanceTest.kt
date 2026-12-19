@@ -194,6 +194,47 @@ class GuidanceTest {
     }
 
     @Test
+    fun aTiltedPhoneDoesNotStartTheCountdown() {
+        val s = AutoShutter()
+        var t = 0L
+        // On target but tilted 10 deg for 3 s: no countdown.
+        repeat(300) {
+            val g = s.update(t, rolled(0.0, 0.0, 10.0), 0.0, targets)
+            assertFalse(g.fire)
+            assertNull(g.countdownS)
+            assertEquals(0f, g.holdProgress)
+            t += 10_000_000L
+        }
+        // Upright now: the full countdown starts from here.
+        val start = t
+        var firedAt = -1L
+        repeat(300) {
+            if (s.update(t, rolled(0.0, 0.0, 0.0), 0.0, targets).fire && firedAt < 0) firedAt = t
+            t += 10_000_000L
+        }
+        assertEquals(start + 2_000_000_000L, firedAt)
+    }
+
+    @Test
+    fun aSmallTiltDuringTheCountdownDoesNotRestartIt() {
+        val s = AutoShutter()
+        assertFalse(s.update(0L, rolled(0.0, 0.0, 3.0), 0.0, targets).fire)
+        // 6 deg: too much to start, fine to keep.
+        assertTrue(s.update(1_000_000_000L, rolled(0.0, 0.0, 6.0), 0.0, targets).rollOk)
+        assertTrue(s.update(2_000_000_000L, rolled(0.0, 0.0, 6.0), 0.0, targets).fire)
+        // 8 deg stops it.
+        assertFalse(s.update(3_000_000_000L, rolled(0.0, 0.0, 0.0), 0.0, targets).fire)
+        assertNull(s.update(3_500_000_000L, rolled(0.0, 0.0, 8.0), 0.0, targets).countdownS)
+    }
+
+    private val rolled = { yaw: Double, pitch: Double, rollDeg: Double ->
+        val c = kotlin.math.cos(rollDeg * DEG)
+        val sn = kotlin.math.sin(rollDeg * DEG)
+        worldFromDevice(cameraForYawPitch(yaw * DEG, pitch * DEG) *
+            com.saschah.opensphere.math.Mat3(doubleArrayOf(c, -sn, 0.0, sn, c, 0.0, 0.0, 0.0, 1.0)))
+    }
+
+    @Test
     fun busyBlocksTheShutter() {
         val s = AutoShutter()
         s.busy = true

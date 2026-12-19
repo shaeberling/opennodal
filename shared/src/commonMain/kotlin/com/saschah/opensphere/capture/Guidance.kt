@@ -43,8 +43,8 @@ data class ViewMapping(val viewWidth: Float, val viewHeight: Float, val intrinsi
 /**
  * Thresholds of the plan's guidance loop.
  *
- * The countdown runs while the crosshair stays near the target, and only
- * leaving it starts the countdown over: how still the phone is decides when,
+ * The countdown runs while the crosshair stays near the target and the phone
+ * upright, and only leaving either starts the countdown over: how still the phone is decides when,
  * after the countdown, the shutter fires, never whether the countdown restarts.
  * The longer the phone waits on target past its countdown, the less stillness
  * it asks for, so staying on target always ends in a shot.
@@ -61,7 +61,10 @@ data class ShutterRules(
      * camera meters, focuses and balances what it then locks.
      */
     val holdNs: Long = 2_000_000_000L,
+    /** How upright (portrait) the phone must be for the countdown to start ... */
     val maxRollRad: Double = 5.0 * DEG,
+    /** ... and how far it may tilt once the countdown runs. */
+    val keepRollRad: Double = 7.0 * DEG,
     /** No roll check this close to the poles, where roll and yaw are the same thing. */
     val rollFreePitchRad: Double = 80.0 * DEG,
     /**
@@ -176,10 +179,11 @@ class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
         }
         val err = angleBetween(axis, nearest.dir)
         val roll = portraitRoll(q)
-        val rollOk = abs(nearest.plan.pitchDeg.toRad()) > rules.rollFreePitchRad || abs(roll) <= rules.maxRollRad
         val counting = onTargetSinceNs != null && nearest.index == onTargetIndex
+        val rollOk = abs(nearest.plan.pitchDeg.toRad()) > rules.rollFreePitchRad ||
+            abs(roll) <= (if (counting) rules.keepRollRad else rules.maxRollRad)
         val onTarget = err < (if (counting) rules.keepErrorRad else rules.maxErrorRad)
-        val inZone = onTarget && !busy
+        val inZone = onTarget && rollOk && !busy
         if (!inZone || nearest.index != onTargetIndex) {
             onTargetSinceNs = if (inZone) tNs else null
             onTargetIndex = if (inZone) nearest.index else -1
@@ -189,15 +193,15 @@ class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
         val held = if (since == null) 0L else tNs - since
         val holdNs = pace.holdNs
         val done = since != null && held >= holdNs
-        // Waiting past the countdown, level: the rate allowed doubles every relaxNs.
-        if (done && rollOk) {
+        // Waiting past the countdown: the rate allowed doubles every relaxNs.
+        if (done) {
             if (readySinceNs == null) readySinceNs = tNs
         } else readySinceNs = null
         val waited = readySinceNs?.let { tNs - it } ?: 0L
         val relax = 2.0.pow(waited.toDouble() / rules.relaxNs)
         val limit = (pace.maxRateRadPerS + rateAllowanceRadPerS) * relax
         val steady = rateRadPerS < limit
-        val fire = inZone && done && rollOk && steady
+        val fire = inZone && done && steady
         if (fire) reset()
         val progress = if (since == null) 0f else (held.toFloat() / holdNs).coerceIn(0f, 1f)
         val countdown = if (since == null || done) null else ((holdNs - held) / 1e9).coerceAtLeast(0.0)
