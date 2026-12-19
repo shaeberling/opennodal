@@ -345,8 +345,6 @@ private fun CaptureOverlay(
                     val layout = textMeasurer.measure(label, countdownStyle)
                     drawText(layout, topLeft = Offset(c.x - layout.size.width / 2f, c.y - layout.size.height / 2f))
                 }
-                // Which way, and how far, to turn the phone upright (roll does not matter near the poles).
-                if (g != null && abs(t.plan.pitchDeg) <= 80.0) drawRollGauge(c, g.rollRad, g.rollOk, textMeasurer)
             }
         }
         // Crosshair on the optical axis.
@@ -357,6 +355,12 @@ private fun CaptureOverlay(
         val r = 12.dp.toPx()
         drawLine(cross, Offset(center.x - r, center.y), Offset(center.x + r, center.y), 2.dp.toPx())
         drawLine(cross, Offset(center.x, center.y - r), Offset(center.x, center.y + r), 2.dp.toPx())
+        // The level, on the phone's own crosshair: which way, and how far, to turn it upright.
+        // Not near the poles, where roll and yaw are the same thing and no roll is asked for.
+        val g = ui.guide
+        if (g != null && nearest != null && abs(nearest.plan.pitchDeg) <= 80.0) {
+            drawRollGauge(center, g.rollRad, g.rollOk, textMeasurer)
+        }
         // Arrow towards the next target when it is far off.
         if (nearest != null) {
             val p = map.project(q, nearest.dir)
