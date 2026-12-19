@@ -16,7 +16,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - run: brew install opencv cmake ninja exiftool
+      - run: brew install opencv@4 cmake ninja exiftool
       - run: pip3 install --break-system-packages numpy opencv-python-headless
       - name: Cache test panoramas (CC0, Poly Haven)
         uses: actions/cache@v4
@@ -44,7 +44,7 @@ jobs:
       - name: Android SDK licenses and NDK
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" "cmake;3.30.5" > /dev/null
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
       - run: brew install ninja
       - name: Cache OpenCV for Android
