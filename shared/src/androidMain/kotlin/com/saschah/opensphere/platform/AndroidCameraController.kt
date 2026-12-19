@@ -67,7 +67,7 @@ class AndroidCameraController(private val context: Context) : CameraController {
     private var imageCapture: ImageCapture? = null
     private val executor = Executors.newSingleThreadExecutor()
 
-    private data class FrameMeta(val exposureNs: Long?, val iso: Int?, val lens: LensState?)
+    private data class FrameMeta(val exposureNs: Long?, val iso: Int?, val lens: LensState?, val skewNs: Long?)
 
     /**
      * The lens as one capture result reports it. The intrinsics follow focus
@@ -107,7 +107,10 @@ class AndroidCameraController(private val context: Context) : CameraController {
                     )
                 }
             } else null
-            val meta = FrameMeta(result.get(CaptureResult.SENSOR_EXPOSURE_TIME), result.get(CaptureResult.SENSOR_SENSITIVITY), lens)
+            val meta = FrameMeta(
+                result.get(CaptureResult.SENSOR_EXPOSURE_TIME), result.get(CaptureResult.SENSOR_SENSITIVITY), lens,
+                result.get(CaptureResult.SENSOR_ROLLING_SHUTTER_SKEW),
+            )
             synchronized(results) { results[ts] = meta }
             lens?.let { onLiveLens(it) }
             // How the preview runs: frame interval and how long a frame's metadata
@@ -391,6 +394,7 @@ class AndroidCameraController(private val context: Context) : CameraController {
                         CapturedFrame(
                             ts + (exp ?: 0L) / 2, exp?.let { it / 1e9 }, meta?.iso?.toDouble(),
                             focalPx = meta?.lens?.let { outputFocal(it) }, lens = meta?.lens?.toString(),
+                            readoutS = meta?.skewNs?.takeIf { it > 0 }?.let { it / 1e9 },
                         )
                     } catch (e: Exception) {
                         CapturedFrame(ts, error = e.toString())

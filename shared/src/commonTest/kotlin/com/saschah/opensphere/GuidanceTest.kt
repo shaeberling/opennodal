@@ -87,26 +87,54 @@ class GuidanceTest {
     }
 
     @Test
-    fun doesNotFireWhileMovingOrOffTarget() {
+    fun doesNotFireOffTarget() {
         val s = AutoShutter()
         var t = 0L
         repeat(300) {
-            assertFalse(s.update(t, pose(0.0, 0.0), rateRadPerS = 5 * DEG, unfilled = targets).fire)
             assertFalse(s.update(t, pose(3.0, 0.0), rateRadPerS = 0.0, unfilled = targets).fire)
             t += 10_000_000L
         }
     }
 
     @Test
-    fun movingResetsTheHold() {
+    fun aJoltOnTargetDoesNotRestartTheCountdown() {
         val s = AutoShutter()
         val q = pose(0.0, 0.0)
         assertFalse(s.update(0L, q, 0.0, targets).fire)
         assertFalse(s.update(100_000_000L, q, 0.0, targets).fire)
-        assertFalse(s.update(110_000_000L, q, 10 * DEG, targets).fire) // a jolt
-        assertFalse(s.update(200_000_000L, q, 0.0, targets).fire)
-        assertFalse(s.update(2_100_000_000L, q, 0.0, targets).fire) // the jolt restarted it at 0.2 s
-        assertTrue(s.update(2_200_000_000L, q, 0.0, targets).fire)
+        assertFalse(s.update(110_000_000L, q, 10 * DEG, targets).fire) // a jolt, still on target
+        assertFalse(s.update(1_990_000_000L, q, 0.0, targets).fire)
+        assertTrue(s.update(2_000_000_000L, q, 0.0, targets).fire)
+    }
+
+    @Test
+    fun afterTheCountdownItWaitsForAStillMoment() {
+        val s = AutoShutter()
+        val q = pose(0.0, 0.0)
+        assertFalse(s.update(0L, q, 0.0, targets).fire)
+        // Countdown over, but shaking at 4 deg/s (3 allowed): no shot yet, and the ring stays full.
+        val g = s.update(2_000_000_000L, q, 4 * DEG, targets)
+        assertFalse(g.fire)
+        assertFalse(g.steady)
+        assertEquals(1f, g.holdProgress)
+        assertNull(g.countdownS)
+        // The first still moment fires.
+        assertTrue(s.update(2_050_000_000L, q, 1 * DEG, targets).fire)
+    }
+
+    @Test
+    fun stayingOnTargetAlwaysEndsInAShot() {
+        val s = AutoShutter()
+        val q = pose(0.0, 0.0)
+        var t = 0L
+        var firedAt = -1L
+        // A shaky hand: 8 deg/s throughout, more than twice what is asked for.
+        while (t < 6_000_000_000L && firedAt < 0) {
+            if (s.update(t, q, 8 * DEG, targets).fire) firedAt = t
+            t += 10_000_000L
+        }
+        // The allowance doubles every second past the 2 s countdown: 3 -> 6 -> 12 deg/s.
+        assertTrue(firedAt in 3_400_000_000L..3_500_000_000L, "fired at $firedAt")
     }
 
     @Test
@@ -128,9 +156,10 @@ class GuidanceTest {
     fun onceLockedAShortExposureFiresQuickly() {
         val rules = ShutterRules()
         val s = AutoShutter(rules)
-        // Daylight: 1/550 s at 2900 px. Nothing to settle but the hand.
-        s.pace = rules.lockedPace(1 / 550.0, 2900.0)
-        assertEquals(3.0 * DEG, s.pace.maxRateRadPerS, 1e-12)
+        // Daylight: 1/550 s at 2900 px, 10 ms readout. Nothing to settle but the hand;
+        // the readout's skew (4 px), not the exposure's blur, sets how still.
+        s.pace = rules.lockedPace(1 / 550.0, 2900.0, readoutS = 0.010)
+        assertEquals(4.0 / (0.010 * 2900.0), s.pace.maxRateRadPerS, 1e-12)
         val q = pose(0.5, 0.3)
         var t = 0L
         var firedAt = -1L
@@ -139,7 +168,7 @@ class GuidanceTest {
             if (g.fire && firedAt < 0) firedAt = t
             t += 10_000_000L
         }
-        assertTrue(firedAt in 350_000_000L..400_000_000L, "fired at $firedAt")
+        assertTrue(firedAt in 100_000_000L..130_000_000L, "fired at $firedAt")
     }
 
     @Test
@@ -151,8 +180,13 @@ class GuidanceTest {
         assertTrue(long.holdNs <= rules.maxLockedHoldNs)
         assertTrue(long.maxRateRadPerS < short.maxRateRadPerS)
         assertTrue(long.maxRateRadPerS >= rules.minRateRadPerS)
-        // 1/60 s: 2 px of blur at 2900 px allows about 2.4 deg/s.
+        // 1/60 s: 2 px of blur at 2900 px allows about 2.4 deg/s, and holds 0.3 s.
         assertEquals(2.37, rules.lockedPace(1 / 60.0, 2900.0).maxRateRadPerS / DEG, 0.05)
+        assertEquals(300.0, rules.lockedPace(1 / 60.0, 2900.0).holdNs / 1e6, 1.0)
+        // A fast exposure with an unknown readout: the assumed 20 ms readout sets about 4 deg/s.
+        assertEquals(3.95, rules.lockedPace(1 / 2000.0, 2900.0).maxRateRadPerS / DEG, 0.05)
+        // Fast exposure and readout: capped.
+        assertEquals(rules.maxLockedRateRadPerS, rules.lockedPace(1 / 4000.0, 2900.0, readoutS = 0.002).maxRateRadPerS, 1e-12)
         // Unknown exposure: a middling hold, no shorter than the locked one.
         assertTrue(rules.lockedPace(null, 2900.0).holdNs >= rules.lockedHoldNs)
         // A short simulated hold stays short.

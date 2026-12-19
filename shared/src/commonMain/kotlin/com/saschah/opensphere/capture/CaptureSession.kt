@@ -115,6 +115,8 @@ class CaptureSession(
     /** Highest frame file number used, so an undone number is never reused (its features may still be cached). */
     private var lastNumber = 0
     private val sessionLock = Mutex()
+    /** The angular rate, and the rate allowed, when the auto-shutter last fired (rad/s), for the log. */
+    @kotlin.concurrent.Volatile private var firedAt: Pair<Double, Double>? = null
 
     private val state = MutableStateFlow(CaptureUiState())
     val ui: StateFlow<CaptureUiState> = state
@@ -241,6 +243,7 @@ class CaptureSession(
         state.value = state.value.copy(guide = g, orientation = qc)
         if (g.fire && g.nearest != null) {
             shutter.busy = true
+            firedAt = g.rateRadPerS to g.maxRateRadPerS
             val target = g.nearest.index
             scope.launch { takeFrame(target) }
         }
@@ -258,6 +261,7 @@ class CaptureSession(
         val target = unfilled().minByOrNull { com.saschah.opensphere.math.angleBetween(axis, it.dir) } ?: return
         shutter.busy = true
         shutter.reset()
+        firedAt = null
         scope.launch { takeFrame(target.index) }
     }
 
@@ -284,6 +288,7 @@ class CaptureSession(
             val interpolated = buffer.at(shot.tNs, maxExtrapolationNs = 200_000_000L)
             val q = interpolated ?: buffer.latest()?.q ?: return
             val qc = drift.correct(shot.tNs, q)
+            val fired = firedAt.also { firedAt = null }
             val aim = targets.getOrNull(target)?.let { t ->
                 com.saschah.opensphere.math.angleBetween(com.saschah.opensphere.math.opticalAxis(qc), t.dir)
             }
@@ -293,6 +298,11 @@ class CaptureSession(
                     (if (interpolated == null) " (orientation NOT interpolated: latest sample)" else "") +
                     " yaw correction ${drift.yawError(shot.tNs).deg()} deg, off target ${aim?.deg()} deg" +
                     ", latency ${(Platform.nowNs() - shot.tNs) / 1_000_000} ms" +
+                    (shot.readoutS?.let { "; readout ${(it * 1e4).toInt() / 10.0} ms" } ?: "") +
+                    (fired?.let { (rate, limit) ->
+                        "; shutter at ${rate.deg(1)} deg/s (allowed ${limit.deg(1)})" +
+                            (shot.exposureS?.let { e -> ", blur ~${kotlin.math.round(rate * e * (info?.session?.camera?.focalPx ?: 0.0) * 10) / 10} px" } ?: "")
+                    } ?: "; manual shutter") +
                     (shot.lens?.let { "; lens $it" } ?: ""),
             )
             val frame = SessionFrame(
@@ -318,7 +328,7 @@ class CaptureSession(
                 store.save(latest.dir, s)
                 info = latest.copy(session = s)
             }
-            pace(shot.exposureS)
+            pace(shot.exposureS, shot.readoutS)
             val spec = camera.spec.value
             // On the overlay the frame sits where the drift-corrected IMU puts it,
             // until the images say better (register()).
@@ -351,17 +361,18 @@ class CaptureSession(
      * the exposure needs. With adaptive exposure the camera keeps metering, so
      * each shot still waits a second for it to settle.
      */
-    private fun pace(exposureS: Double?) {
+    private fun pace(exposureS: Double?, readoutS: Double?) {
         if (!locked) return
         val focal = info?.session?.camera?.focalPx ?: return
-        val p = rules.lockedPace(exposureS, focal).let {
+        val p = rules.lockedPace(exposureS, focal, readoutS).let {
             if (settings.adaptiveExposure) it.copy(holdNs = maxOf(it.holdNs, minOf(1_000_000_000L, rules.holdNs))) else it
         }
         if (p != shutter.pace) {
             shutter.pace = p
             log(
                 "Capture", "shutter: hold ${p.holdNs / 1_000_000} ms, still below ${p.maxRateRadPerS.deg(1)} deg/s " +
-                    "(exposure ${exposureS?.let { "1/" + kotlin.math.round(1 / it).toInt() } ?: "unknown"} s)",
+                    "(exposure ${exposureS?.let { "1/" + kotlin.math.round(1 / it).toInt() } ?: "unknown"} s, readout " +
+                    "${readoutS?.let { "${(it * 1e4).toInt() / 10.0} ms" } ?: "unknown, ${(rules.defaultReadoutS * 1000).toInt()} ms assumed"})",
             )
         }
     }

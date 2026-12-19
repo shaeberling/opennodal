@@ -72,6 +72,8 @@ data class CapturedFrame(
     val focalPx: Double? = null,
     /** The lens state the camera reported for this frame, for the log. */
     val lens: String? = null,
+    /** Rolling-shutter readout, first row to last, in seconds (null: not reported). */
+    val readoutS: Double? = null,
 ) {
     val ok: Boolean get() = error == null
 }

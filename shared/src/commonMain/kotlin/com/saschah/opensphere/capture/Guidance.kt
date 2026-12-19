@@ -12,6 +12,7 @@ import com.saschah.opensphere.math.portraitRoll
 import com.saschah.opensphere.math.toRad
 import com.saschah.opensphere.math.worldFromCamera
 import kotlin.math.abs
+import kotlin.math.pow
 
 /** A capture target and its world direction. */
 data class GuideTarget(val index: Int, val plan: PlanTarget) {
@@ -39,16 +40,25 @@ data class ViewMapping(val viewWidth: Float, val viewHeight: Float, val intrinsi
     }
 }
 
-/** Thresholds of the plan's guidance loop. */
+/**
+ * Thresholds of the plan's guidance loop.
+ *
+ * The countdown runs while the crosshair stays near the target, and only
+ * leaving it starts the countdown over: how still the phone is decides when,
+ * after the countdown, the shutter fires, never whether the countdown restarts.
+ * The longer the phone waits on target past its countdown, the less stillness
+ * it asks for, so staying on target always ends in a shot.
+ */
 data class ShutterRules(
     /** How close to the target the countdown starts. */
     val maxErrorRad: Double = 2.0 * DEG,
     /** How far it may wander once the countdown runs, so a small wobble does not restart it. */
     val keepErrorRad: Double = 3.5 * DEG,
+    /** How still the phone must be before the camera is locked (exposure not known yet). */
     val maxRateRadPerS: Double = 3.0 * DEG,
     /**
-     * The countdown before a run's first shot: on target, still and level this
-     * long, while the camera meters, focuses and balances what it then locks.
+     * The countdown before a run's first shot: on target this long, while the
+     * camera meters, focuses and balances what it then locks.
      */
     val holdNs: Long = 2_000_000_000L,
     val maxRollRad: Double = 5.0 * DEG,
@@ -56,32 +66,48 @@ data class ShutterRules(
     val rollFreePitchRad: Double = 80.0 * DEG,
     /**
      * Once exposure, focus and white balance are locked, nothing needs to settle
-     * but the hand: the hold is this long (enough to tell a stop from a swing
-     * through the target) ...
+     * but the hand: the hold is this long (enough to see the phone has stopped) ...
      */
-    val lockedHoldNs: Long = 350_000_000L,
+    val lockedHoldNs: Long = 100_000_000L,
     /** ... plus this many exposure times, so a long exposure waits for a steadier phone ... */
     val holdPerExposure: Double = 12.0,
     /** ... but never longer than this. */
     val maxLockedHoldNs: Long = 1_500_000_000L,
-    /** Motion blur allowed during the exposure, in pixels of the full frame: sets how still the phone must be. */
+    /** Motion blur allowed during the exposure, in pixels of the full frame. */
     val blurPx: Double = 2.0,
-    /** The stillness asked for never goes below this, so a long exposure still fires in a hand. */
+    /**
+     * Rolling-shutter skew allowed, in full-frame pixels from the first row to
+     * the last: the rows are read one after another, so a turning phone shears
+     * the frame, and the stitcher models each frame as one rotation.
+     */
+    val skewPx: Double = 4.0,
+    /** Readout time (first row to last) when the camera does not report one. */
+    val defaultReadoutS: Double = 0.020,
+    /** The stillness asked for never goes below this, so a long exposure still fires in a hand ... */
     val minRateRadPerS: Double = 1.0 * DEG,
+    /** ... nor above this, however short the exposure and readout. */
+    val maxLockedRateRadPerS: Double = 8.0 * DEG,
+    /** Past the countdown, the rate allowed doubles every this long until the shutter fires. */
+    val relaxNs: Long = 1_000_000_000L,
 ) {
     /** Before a run's first shot, and whenever the camera is not locked. */
     val firstPace: ShutterPace get() = ShutterPace(holdNs, maxRateRadPerS)
 
     /**
      * With exposure, focus and white balance locked at [exposureS] (null: not
-     * known) and a focal length of [focalPx] full-frame pixels: a short hold, and
-     * still enough that the exposure blurs by at most [blurPx].
+     * known), a sensor readout of [readoutS] (null: not known) and a focal length
+     * of [focalPx] full-frame pixels: a short hold, longer for a long exposure,
+     * and still enough that the exposure blurs by at most [blurPx] and the
+     * readout shears by at most [skewPx].
      */
-    fun lockedPace(exposureS: Double?, focalPx: Double): ShutterPace {
+    fun lockedPace(exposureS: Double?, focalPx: Double, readoutS: Double? = null): ShutterPace {
         val e = exposureS?.takeIf { it > 0 } ?: return ShutterPace(minOf(holdNs, maxLockedHoldNs), maxRateRadPerS)
         val hold = minOf(lockedHoldNs + (holdPerExposure * e * 1e9).toLong(), maxLockedHoldNs, holdNs)
-        val rate = if (focalPx > 0) (blurPx / (e * focalPx)).coerceIn(minOf(minRateRadPerS, maxRateRadPerS), maxRateRadPerS)
-        else maxRateRadPerS
+        if (focalPx <= 0) return ShutterPace(hold, maxRateRadPerS)
+        val readout = readoutS?.takeIf { it > 0 } ?: defaultReadoutS
+        val blurRate = blurPx / (e * focalPx)
+        val skewRate = skewPx / (readout * focalPx)
+        val rate = minOf(blurRate, skewRate).coerceIn(minRateRadPerS, maxLockedRateRadPerS)
         return ShutterPace(hold, rate)
     }
 }
@@ -96,6 +122,7 @@ data class GuideState(
     val rateRadPerS: Double,
     val rollRad: Double,
     val rollOk: Boolean,
+    /** Still enough to fire now (the allowance grows while the shot waits past its countdown). */
     val steady: Boolean,
     /** 0..1 of the hold time spent on target. */
     val holdProgress: Float,
@@ -106,17 +133,23 @@ data class GuideState(
     val onTarget: Boolean = false,
     /** The hold this shot needs: long before the first shot, short once the camera is locked. */
     val holdNs: Long = 0,
+    /** The angular rate allowed right now. */
+    val maxRateRadPerS: Double = 0.0,
 )
 
 /**
- * The auto-shutter: fires when the camera has been on the nearest unfilled
- * target, still and level, for the hold time. Pure state machine; the caller
- * feeds it orientation updates and tells it when a capture is in flight, and
- * sets [pace] once the camera is locked (the first shot waits longer).
+ * The auto-shutter: the countdown runs while the camera stays on the nearest
+ * unfilled target, and once it is over the shutter fires at the first moment
+ * the phone is still enough and level. Only leaving the target (or a capture
+ * in flight) starts the countdown over. Pure state machine; the caller feeds
+ * it orientation updates and tells it when a capture is in flight, and sets
+ * [pace] once the camera is locked (the first shot waits longer).
  */
 class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
     private var onTargetSinceNs: Long? = null
     private var onTargetIndex: Int = -1
+    /** When the countdown was over and the phone level: the stillness asked for relaxes from here. */
+    private var readySinceNs: Long? = null
     var busy: Boolean = false
 
     /** How long and how still: [ShutterRules.firstPace] until the caller says otherwise. */
@@ -131,6 +164,7 @@ class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
     fun reset() {
         onTargetSinceNs = null
         onTargetIndex = -1
+        readySinceNs = null
     }
 
     fun update(tNs: Long, q: Quaternion, rateRadPerS: Double, unfilled: List<GuideTarget>): GuideState {
@@ -143,21 +177,30 @@ class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
         val err = angleBetween(axis, nearest.dir)
         val roll = portraitRoll(q)
         val rollOk = abs(nearest.plan.pitchDeg.toRad()) > rules.rollFreePitchRad || abs(roll) <= rules.maxRollRad
-        val steady = rateRadPerS < pace.maxRateRadPerS + rateAllowanceRadPerS
         val counting = onTargetSinceNs != null && nearest.index == onTargetIndex
         val onTarget = err < (if (counting) rules.keepErrorRad else rules.maxErrorRad)
-        val ok = onTarget && steady && rollOk && !busy
-        if (!ok || nearest.index != onTargetIndex) {
-            onTargetSinceNs = if (ok) tNs else null
-            onTargetIndex = if (ok) nearest.index else -1
+        val inZone = onTarget && !busy
+        if (!inZone || nearest.index != onTargetIndex) {
+            onTargetSinceNs = if (inZone) tNs else null
+            onTargetIndex = if (inZone) nearest.index else -1
+            readySinceNs = null
         }
         val since = onTargetSinceNs
         val held = if (since == null) 0L else tNs - since
         val holdNs = pace.holdNs
-        val fire = ok && since != null && held >= holdNs
+        val done = since != null && held >= holdNs
+        // Waiting past the countdown, level: the rate allowed doubles every relaxNs.
+        if (done && rollOk) {
+            if (readySinceNs == null) readySinceNs = tNs
+        } else readySinceNs = null
+        val waited = readySinceNs?.let { tNs - it } ?: 0L
+        val relax = 2.0.pow(waited.toDouble() / rules.relaxNs)
+        val limit = (pace.maxRateRadPerS + rateAllowanceRadPerS) * relax
+        val steady = rateRadPerS < limit
+        val fire = inZone && done && rollOk && steady
         if (fire) reset()
         val progress = if (since == null) 0f else (held.toFloat() / holdNs).coerceIn(0f, 1f)
-        val countdown = if (since == null || fire) null else ((holdNs - held) / 1e9).coerceAtLeast(0.0)
-        return GuideState(nearest, err, rateRadPerS, roll, rollOk, steady, progress, fire, countdown, onTarget, holdNs)
+        val countdown = if (since == null || done) null else ((holdNs - held) / 1e9).coerceAtLeast(0.0)
+        return GuideState(nearest, err, rateRadPerS, roll, rollOk, steady, progress, fire, countdown, onTarget, holdNs, limit)
     }
 }
