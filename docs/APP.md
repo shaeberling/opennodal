@@ -104,7 +104,8 @@ xcrun simctl launch --terminate-running-process booted com.saschah.opennodal --a
 ## Not yet done
 
 - Location (EXIF GPS): the session field exists, nothing fills it yet.
-- The iOS camera path (AVFoundation, CoreMotion convention check, compass) is compiled but has
-  only run in the simulator, which has neither camera nor motion; see AGENTS.md.
+- The iOS camera path has run on an iPhone 16e (exposure locked at 1/60 s, ISO fixed, the
+  intrinsic matrix's focal within 3 % of the field of view's), but only for short captures so far;
+  iOS reports neither the rolling-shutter readout nor focus in diopters.
 - The capture overlay and viewer use Compose canvas homographies rather than the GL ES / Metal
   renderer the plan names; good enough so far, revisit if it stutters on low-end phones.
