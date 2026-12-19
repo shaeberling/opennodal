@@ -1,4 +1,4 @@
-// opensphere eval: scores a stitched synthetic session against its source.
+// opennodal eval: scores a stitched synthetic session against its source.
 #include <cstdio>
 #include <fstream>
 #include <json.hpp>
@@ -53,7 +53,7 @@ static cv::Mat resampleSource(const cv::Mat& src, const Mat3& A, int W, int H) {
 
 int cmdEval(int argc, char** argv) {
   if (argc < 2) {
-    fprintf(stderr, "usage: opensphere eval <session_dir> <report.json> [--pano out.jpg --source equirect]\n");
+    fprintf(stderr, "usage: opennodal eval <session_dir> <report.json> [--pano out.jpg --source equirect]\n");
     return 2;
   }
   std::string pano, source;

@@ -14,7 +14,7 @@
         android:maxSdkVersion="28" />
 
     <application
-        android:name=".OpenSphereApplication"
+        android:name=".OpenNodalApplication"
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -36,13 +36,13 @@
 
         <!-- Keeps the process alive while a full-resolution stitch runs. -->
         <service
-            android:name="com.saschah.opensphere.platform.StitchService"
+            android:name="com.saschah.opennodal.platform.StitchService"
             android:exported="false"
             android:foregroundServiceType="dataSync|mediaProcessing" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.saschah.opensphere.files"
+            android:authorities="com.saschah.opennodal.files"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

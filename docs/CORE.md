@@ -1,8 +1,8 @@
 # The stitching core
 
-`core/` is one C++17 library, `opensphere_core`, that both apps link (Android through JNI, iOS
+`core/` is one C++17 library, `opennodal_core`, that both apps link (Android through JNI, iOS
 through cinterop) and the desktop CLI drives directly. Its whole surface is the C API in
-`core/include/opensphere/opensphere.h`; the session format and every coordinate convention are
+`core/include/opennodal/opennodal.h`; the session format and every coordinate convention are
 in [SESSION-FORMAT.md](SESSION-FORMAT.md).
 
 ## Building
@@ -11,7 +11,7 @@ in [SESSION-FORMAT.md](SESSION-FORMAT.md).
 scripts/fetch-deps.sh                 # Eigen 3.4 (header-only, MPL-2.0)
 brew install opencv@4 exiftool        # desktop OpenCV 4.13 for the CLI; exiftool for checks
 cmake -S core -B build/core -G Ninja && cmake --build build/core
-build/core/opensphere_tests           # unit + end-to-end tests (needs testdata, below)
+build/core/opennodal_tests           # unit + end-to-end tests (needs testdata, below)
 
 scripts/build-opencv.sh all           # OpenCV subset for Android arm64, iOS, iOS simulator
 ```
@@ -20,7 +20,7 @@ The mobile OpenCV is built from the same 4.13.0 source with only `core imgproc i
 features2d flann photo video` (`video` for DIS optical flow), JPEG via the bundled libjpeg-turbo, and no OpenCL/IPP/video. It installs to
 `third_party/opencv/<target>` (≈30 MB per iOS target; the Android archives carry debug info and
 strip at link time). For iOS, CMake also merges the core and those archives into
-`libopensphere_all.a`, the single archive cinterop links.
+`libopennodal_all.a`, the single archive cinterop links.
 
 ## Test data
 
@@ -41,13 +41,13 @@ python3 scripts/passta-to-session.py testdata/passta/LunchRoomBlue testdata/sess
 ## The CLI
 
 ```sh
-opensphere plan [hfov vfov overlap]                     # the capture plan (30 shots by default)
-opensphere synth <equirect> <session> [options]         # render a virtual handheld capture
-opensphere stitch <session> <out.jpg> [--width 8192] [--preview] [--no-imu] [--voronoi]
+opennodal plan [hfov vfov overlap]                     # the capture plan (30 shots by default)
+opennodal synth <equirect> <session> [options]         # render a virtual handheld capture
+opennodal stitch <session> <out.jpg> [--width 8192] [--preview] [--no-imu] [--voronoi]
                   [--no-photometric] [--no-poles] [--no-nadir] [--keep-yaw] [--debug DIR]
-opensphere eval <session> <report.json> --pano out.jpg --source equirect.jpg
-opensphere register <session> [a b] [--window deg]     # the capture-time registration and its parallax, per pair
-opensphere cube <equirect.jpg> <face_size> <out_prefix>   # honours a GPano crop
+opennodal eval <session> <report.json> --pano out.jpg --source equirect.jpg
+opennodal register <session> [a b] [--window deg]     # the capture-time registration and its parallax, per pair
+opennodal cube <equirect.jpg> <face_size> <out_prefix>   # honours a GPano crop
 ```
 
 `synth` imitates a phone: pointing jitter and roll around each target, IMU noise (0.5° per shot)

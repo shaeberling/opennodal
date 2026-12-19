@@ -27,7 +27,7 @@ std::string buildGPanoXmp(const PanoMetadata& m) {
   std::string s;
   char buf[256];
   s += "<?xpacket begin=\"\xEF\xBB\xBF\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?>\n";
-  s += "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"OpenSphere\">\n";
+  s += "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\" x:xmptk=\"OpenNodal\">\n";
   s += " <rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\n";
   s += "  <rdf:Description rdf:about=\"\"\n";
   s += "    xmlns:GPano=\"http://ns.google.com/photos/1.0/panorama/\">\n";

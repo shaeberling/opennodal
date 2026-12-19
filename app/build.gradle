@@ -49,11 +49,11 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     defaultConfig {
-        applicationId "com.saschah.opensphere"
+        applicationId "com.saschah.opennodal"
         minSdk 26
         targetSdk 36
-        versionCode opensphereVersionCode.toInteger()
-        versionName opensphereVersionName
+        versionCode opennodalVersionCode.toInteger()
+        versionName opennodalVersionName
         ndk {
             // OpenCV is built for arm64-v8a only (scripts/build-opencv.sh);
             // add x86_64 there first, then here.
@@ -63,7 +63,7 @@ android {
             cmake {
                 arguments "-DANDROID_STL=c++_static",
                         "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
-                        "-DOPENSPHERE_ROOT_DIR=${rootProject.projectDir.absolutePath}"
+                        "-DOPENNODAL_ROOT_DIR=${rootProject.projectDir.absolutePath}"
                 cppFlags "-std=c++17", "-frtti", "-fexceptions"
             }
         }
@@ -89,7 +89,7 @@ android {
             version '3.30.5'
         }
     }
-    namespace 'com.saschah.opensphere'
+    namespace 'com.saschah.opennodal'
     lint {
         abortOnError = true
     }

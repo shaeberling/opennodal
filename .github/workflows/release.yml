@@ -1,0 +1,31 @@
+# Push a tag vX.Y.Z (matching gradle.properties) to build the APK and publish a
+# GitHub release with it attached.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    secrets: inherit
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the app's version
+        run: |
+          v=$(sed -n 's/^opennodalVersionName=//p' gradle.properties)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "tag $GITHUB_REF_NAME but gradle.properties says $v"; exit 1; }
+      - uses: actions/download-artifact@v4
+        with:
+          name: apk
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mv app-debug.apk "OpenNodal-$GITHUB_REF_NAME.apk"
+          gh release create "$GITHUB_REF_NAME" "OpenNodal-$GITHUB_REF_NAME.apk" \
+            --title "OpenNodal $GITHUB_REF_NAME" --generate-notes --prerelease

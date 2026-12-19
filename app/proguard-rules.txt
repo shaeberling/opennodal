@@ -1,3 +1,3 @@
 # JNI entry points are looked up by name from native code.
--keep class com.saschah.opensphere.core.AndroidNativeCore { *; }
--keep class com.saschah.opensphere.core.ProgressSink { *; }
+-keep class com.saschah.opennodal.core.AndroidNativeCore { *; }
+-keep class com.saschah.opennodal.core.ProgressSink { *; }

@@ -23,7 +23,7 @@ import cv2
 import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-CLI = pathlib.Path(os.environ.get("OPENSPHERE_CLI", ROOT / "build/core/opensphere"))
+CLI = pathlib.Path(os.environ.get("OPENNODAL_CLI", ROOT / "build/core/opennodal"))
 SETS = ROOT / "testdata/regression"
 CANVAS = (1024, 512)
 BLACK = 24  # sum of 8-bit channels below which a canvas pixel counts as uncovered

@@ -4,7 +4,7 @@
     scripts/add-regression-session.py SRC NAME
 
 SRC is a session directory: pulled from a phone with
-    adb exec-out run-as com.saschah.opensphere tar -C files/sessions/<id> -cf - . | tar -C SRC -xf -
+    adb exec-out run-as com.saschah.opennodal tar -C files/sessions/<id> -cf - . | tar -C SRC -xf -
 or an unzipped Export (either size). Frames are re-encoded upright at 1600 px on the
 long side (the core rescales the intrinsics), log.txt is kept and sensors.csv is
 gzipped; caches, panoramas and reports are left out. Then it stitches the case,

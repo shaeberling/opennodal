@@ -52,13 +52,13 @@ better seams or colour; they do not leave room for a missing half or a 316 px st
 ## Adding a case
 
 ```sh
-adb exec-out run-as com.saschah.opensphere tar -C files/sessions/<id> -cf - . | tar -C /tmp/s -xf -
+adb exec-out run-as com.saschah.opennodal tar -C files/sessions/<id> -cf - . | tar -C /tmp/s -xf -
 scripts/add-regression-session.py /tmp/s <yyyy-mm-dd>-<device>-<what>   # or an unzipped Export
 ```
 
 It slims the session, stitches it, writes `expected.jpg` and prints the measurements; write ranges
 around them into `expect.json` and say what went wrong. Then check it would have caught the bug:
-build the core from before the fix and run `OPENSPHERE_CLI=<that build>/opensphere
+build the core from before the fix and run `OPENNODAL_CLI=<that build>/opennodal
 scripts/real-sessions.py --only <name>`. After an intended change in output, refresh a reference
 with `scripts/real-sessions.py --update <name>`.
 

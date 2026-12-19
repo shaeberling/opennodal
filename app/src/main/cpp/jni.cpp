@@ -1,4 +1,4 @@
-// JNI binding for com.saschah.opensphere.core.AndroidNativeCore (shared/androidMain).
+// JNI binding for com.saschah.opennodal.core.AndroidNativeCore (shared/androidMain).
 //
 // Kept as thin as the C API it wraps: every function here converts arguments,
 // calls one os_* function and converts the result back.
@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "opensphere/opensphere.h"
+#include "opennodal/opennodal.h"
 
 namespace {
 
@@ -51,7 +51,7 @@ int progressThunk(void* user, double fraction, const char* stage) {
 
 }  // namespace
 
-#define JNI_FN(name) Java_com_saschah_opensphere_core_AndroidNativeCore_##name
+#define JNI_FN(name) Java_com_saschah_opennodal_core_AndroidNativeCore_##name
 
 extern "C" {
 

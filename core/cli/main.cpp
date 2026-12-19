@@ -1,9 +1,9 @@
-// opensphere — desktop CLI for developing and testing the stitching core.
+// opennodal — desktop CLI for developing and testing the stitching core.
 #include <cstdio>
 #include <cstring>
 #include <string>
 
-#include "opensphere/opensphere.h"
+#include "opennodal/opennodal.h"
 
 int cmdSynth(int argc, char** argv);
 int cmdEval(int argc, char** argv);
@@ -21,7 +21,7 @@ static int cmdPlan(int argc, char** argv) {
 
 static int usage() {
   fprintf(stderr,
-          "usage: opensphere <command> [args]\n"
+          "usage: opennodal <command> [args]\n"
           "  plan [hfov vfov overlap]           print the capture plan\n"
           "  synth <equirect> <session_dir> [options]   render a synthetic capture session\n"
           "  stitch <session_dir> <out.jpg> [--width N] [--preview] [--no-imu] [--voronoi]\n"

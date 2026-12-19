@@ -23,7 +23,7 @@ repositories {
 // no equivalent, so CMake is driven directly, once per Kotlin target, into a
 // directory derived from the target name so cinterop can be pointed at it
 // without resolving task outputs at configuration time. core/CMakeLists.txt
-// merges the core with OpenCV's archives into libopensphere_all.a, which is the
+// merges the core with OpenCV's archives into libopennodal_all.a, which is the
 // one archive the .def names.
 // ---------------------------------------------------------------------------
 
@@ -43,11 +43,11 @@ def registerCoreBuild = { String targetName, Map spec ->
     def outputDir = coreLibDir(targetName)
     def opencvDir = rootProject.file("third_party/opencv/${spec.opencv}")
     return tasks.register("buildIosCore${targetName.capitalize()}") {
-        description = "Builds the OpenSphere core for ${spec.sdk}/${spec.arch}."
+        description = "Builds the OpenNodal core for ${spec.sdk}/${spec.arch}."
         inputs.dir(new File(coreSrcDir, 'src')).withPathSensitivity(PathSensitivity.RELATIVE)
         inputs.dir(new File(coreSrcDir, 'include')).withPathSensitivity(PathSensitivity.RELATIVE)
         inputs.file(new File(coreSrcDir, 'CMakeLists.txt')).withPathSensitivity(PathSensitivity.RELATIVE)
-        outputs.file(new File(outputDir, 'libopensphere_all.a'))
+        outputs.file(new File(outputDir, 'libopennodal_all.a'))
         doFirst {
             if (!new File(opencvDir, 'lib').exists()) {
                 throw new GradleException("OpenCV for ${spec.opencv} is missing: run scripts/build-opencv.sh ${spec.opencv}")
@@ -66,7 +66,7 @@ def registerCoreBuild = { String targetName, Map spec ->
                     "-DCMAKE_OSX_ARCHITECTURES=${spec.arch}".toString(),
                     "-DCMAKE_OSX_SYSROOT=${spec.sdk}".toString(),
                     "-DCMAKE_OSX_DEPLOYMENT_TARGET=$iosMinVersion".toString(),
-                    "-DOPENSPHERE_OPENCV_DIR=${opencvDir.absolutePath}".toString(),
+                    "-DOPENNODAL_OPENCV_DIR=${opencvDir.absolutePath}".toString(),
                     '-DCMAKE_BUILD_TYPE=Release',
             ])
             runCmake(['--build', outputDir.absolutePath, '--parallel'])
@@ -89,17 +89,17 @@ def gitCommit = providers.exec {
 
 def generateBuildVersion = tasks.register('generateBuildVersion') {
     def outputDir = layout.buildDirectory.dir('generated/version')
-    def name = providers.gradleProperty('opensphereVersionName')
-    def code = providers.gradleProperty('opensphereVersionCode')
+    def name = providers.gradleProperty('opennodalVersionName')
+    def code = providers.gradleProperty('opennodalVersionCode')
     inputs.property('versionName', name)
     inputs.property('versionCode', code)
     inputs.property('commit', gitCommit)
     outputs.dir(outputDir)
     doLast {
-        def file = outputDir.get().file('com/saschah/opensphere/BuildVersion.kt').asFile
+        def file = outputDir.get().file('com/saschah/opennodal/BuildVersion.kt').asFile
         file.parentFile.mkdirs()
         file.text = """// Generated from gradle.properties and git. Do not edit.
-package com.saschah.opensphere
+package com.saschah.opennodal
 
 const val VERSION_NAME = "${name.get()}"
 const val VERSION_CODE = ${code.get()}
@@ -118,7 +118,7 @@ tasks.withType(AbstractTestTask).configureEach {
 
 kotlin {
     androidLibrary {
-        namespace = 'com.saschah.opensphere.shared'
+        namespace = 'com.saschah.opennodal.shared'
         compileSdk = 37
         minSdk = 26
     }
@@ -133,8 +133,8 @@ kotlin {
         }
         def libDir = coreLibDir(target.name).absolutePath
         target.compilations.named('main') {
-            cinterops.register('opensphere') {
-                definitionFile = file('src/nativeInterop/cinterop/opensphere.def')
+            cinterops.register('opennodal') {
+                definitionFile = file('src/nativeInterop/cinterop/opennodal.def')
                 includeDirs.allHeaders(new File(coreSrcDir, 'include'))
                 extraOpts('-libraryPath', libDir)
             }
@@ -142,7 +142,7 @@ kotlin {
         // cinterop copies the archive into the klib, so the archive is an input:
         // tracking only the header, a change to the C++ alone would keep linking
         // the old core.
-        tasks.named("cinteropOpensphere${target.name.capitalize()}") {
+        tasks.named("cinteropOpennodal${target.name.capitalize()}") {
             inputs.files(coreBuild).withPathSensitivity(PathSensitivity.NONE)
         }
         target.binaries.all {

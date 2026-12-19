@@ -7,7 +7,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/testdata/scenes"
 mkdir -p "$OUT"
-UA="opensphere-dev/0.1"
+UA="opennodal-dev/0.1"
 SCENES=(brown_photostudio_02 canary_wharf lilienstein fireplace kloofendal_48d_partly_cloudy_puresky)
 for s in "${SCENES[@]}"; do
   if [[ ! -f "$OUT/$s.jpg" ]]; then

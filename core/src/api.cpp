@@ -1,5 +1,5 @@
 // The C API: thin wrappers over the C++ core.
-#include "opensphere/opensphere.h"
+#include "opennodal/opennodal.h"
 
 #include <cstring>
 #include <fstream>
@@ -25,7 +25,7 @@
 
 using namespace os;
 
-const char* os_version(void) { return OPENSPHERE_VERSION; }
+const char* os_version(void) { return OPENNODAL_VERSION; }
 
 int os_plan_targets(double hfov_deg, double vfov_deg, double overlap, int zenith_shots,
                     int nadir_shots, os_target* out, int max_out) {

@@ -1,12 +1,12 @@
 # Working in this repository
 
-OpenSphere: guided 360° capture and on-device stitching. A C++ core, a Kotlin Multiplatform
+OpenNodal: guided 360° capture and on-device stitching. A C++ core, a Kotlin Multiplatform
 module holding the whole app, and two thin hosts. `shared/commonMain` is where nearly everything
 in the app lives — if a change can go there, it should.
 
 | Where | What |
 | --- | --- |
-| `core/` | the C++17 stitching core and its C API (`core/include/opensphere/opensphere.h`), desktop CLI and tests — see `docs/CORE.md` |
+| `core/` | the C++17 stitching core and its C API (`core/include/opennodal/opennodal.h`), desktop CLI and tests — see `docs/CORE.md` |
 | `shared/commonMain` | the app: every screen, capture guidance, sessions, the stitch job — see `docs/APP.md` |
 | `shared/androidMain`, `shared/iosMain` | only what a platform alone can answer: camera, sensors, files, gallery, background work |
 | `app/` | the Android host: an Application, one activity, and the CMake that builds the core + JNI |
@@ -28,11 +28,11 @@ flow), delete `third_party/opencv/*/.done` and run it again.
 
 ## The version number
 
-Set it in `gradle.properties` (`opensphereVersionName`, `opensphereVersionCode`) and nowhere
+Set it in `gradle.properties` (`opennodalVersionName`, `opennodalVersionCode`) and nowhere
 else. Android's manifest reads it, `:shared:generateBuildVersion` writes `BuildVersion.kt` (with
 the git commit, `+` when the tree has changes: `APP_VERSION` is "0.1.3 (da2b32b)"), the core's
 CMake reads it for `os_version()`, and an Xcode build phase stamps a copy of
-`iosApp/OpenSphere/Info.plist` from it. Until launch every build handed out bumps the patch
+`iosApp/OpenNodal/Info.plist` from it. Until launch every build handed out bumps the patch
 number (0.1.X). Captures record `APP_VERSION` as `app_version`; stitches as `software`.
 
 ## Building and checking
@@ -56,21 +56,21 @@ Android, end to end on the emulator:
 ./gradlew :app:assembleDebug
 ~/Library/Android/sdk/emulator/emulator -avd yolo_test -memory 4096 -camera-back virtualscene -gpu host &
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell am start -S -n com.saschah.opensphere/.MainActivity --ez autopilot true
+adb shell am start -S -n com.saschah.opennodal/.MainActivity --ez autopilot true
 adb exec-out screencap -p > shot.png
-adb shell run-as com.saschah.opensphere ls files/sessions
+adb shell run-as com.saschah.opennodal ls files/sessions
 ```
 
 iOS, end to end on the simulator:
 
 ```sh
-xcodebuild -project iosApp/OpenSphere.xcodeproj -scheme OpenSphere \
+xcodebuild -project iosApp/OpenNodal.xcodeproj -scheme OpenNodal \
   -destination 'platform=iOS Simulator,name=iPhone Duo' -derivedDataPath build/ios-dd build
-xcrun simctl install booted build/ios-dd/Build/Products/Debug-iphonesimulator/OpenSphere.app
-xcrun simctl privacy booted grant photos-add com.saschah.opensphere
-xcrun simctl launch --terminate-running-process booted com.saschah.opensphere --autopilot
+xcrun simctl install booted build/ios-dd/Build/Products/Debug-iphonesimulator/OpenNodal.app
+xcrun simctl privacy booted grant photos-add com.saschah.opennodal
+xcrun simctl launch --terminate-running-process booted com.saschah.opennodal --autopilot
 xcrun simctl io booted screenshot --display=1 shot.png
-xcrun simctl get_app_container booted com.saschah.opensphere data   # sessions are in Documents/sessions
+xcrun simctl get_app_container booted com.saschah.opennodal data   # sessions are in Documents/sessions
 ```
 
 The autopilot run takes about 40 s on either: 30 simulated frames, a 2048-wide preview stitch,

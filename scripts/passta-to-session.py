@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Turns a PASSTA dataset (https://cvl.isy.liu.se/research/datasets/passta/,
-cite Meneghetti et al., SCIA 2015) into an OpenSphere session.
+cite Meneghetti et al., SCIA 2015) into an OpenNodal session.
 
 PASSTA images were shot on a panorama head, rotating ~5 deg about the vertical
 axis between images. The session gets an "IMU" built from that nominal step plus

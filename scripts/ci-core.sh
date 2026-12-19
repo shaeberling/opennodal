@@ -10,7 +10,7 @@ scripts/fetch-deps.sh
 [[ -f testdata/scenes/canary_wharf.jpg ]] || scripts/fetch-testdata.sh
 cmake -S core -B build/core -G Ninja -DCMAKE_BUILD_TYPE=Release > /dev/null
 cmake --build build/core
-build/core/opensphere_tests
+build/core/opennodal_tests
 
 python3 scripts/synthetic-suite.py --width 4096 | tee build/suite.md
 # Gate: rotation error of matched frames < 0.1 deg everywhere except the parallax scenario.

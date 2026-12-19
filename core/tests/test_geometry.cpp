@@ -1,7 +1,7 @@
 #include <random>
 
 #include "geometry.h"
-#include "opensphere/opensphere.h"
+#include "opennodal/opennodal.h"
 #include "planner.h"
 #include "rotation_solver.h"
 #include "test.h"

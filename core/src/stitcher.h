@@ -4,7 +4,7 @@
 #include <functional>
 #include <string>
 
-#include "opensphere/opensphere.h"
+#include "opennodal/opennodal.h"
 
 namespace os {
 

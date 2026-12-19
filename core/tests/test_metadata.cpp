@@ -4,7 +4,7 @@
 
 #include "cube.h"
 #include "metadata.h"
-#include "opensphere/opensphere.h"
+#include "opennodal/opennodal.h"
 #include "test.h"
 
 using namespace os;
@@ -18,7 +18,7 @@ TEST(xmp_has_gpano_fields) {
   m.croppedTop = 500;
   m.hasHeading = true;
   m.poseHeadingDeg = -10;
-  m.software = "OpenSphere 0.1.0";
+  m.software = "OpenNodal 0.1.0";
   std::string x = buildGPanoXmp(m);
   CHECK(x.find("<GPano:ProjectionType>equirectangular</GPano:ProjectionType>") != std::string::npos);
   CHECK(x.find("<GPano:CroppedAreaTopPixels>500</GPano:CroppedAreaTopPixels>") != std::string::npos);
@@ -117,7 +117,7 @@ TEST(cube_faces_place_a_cropped_panorama) {
                                            (uint8_t)(140 + 80 * std::sin(x / 9.0) * std::cos(y / 7.0)));
   // Rows 80..199 (about +33 to -50 deg), columns 100..399 (about 211 deg).
   const int left = 100, top = 80, cw = 300, ch = 120;
-  const std::string dir = std::filesystem::temp_directory_path().string() + "/opensphere_test_cube";
+  const std::string dir = std::filesystem::temp_directory_path().string() + "/opennodal_test_cube";
   std::filesystem::create_directories(dir);
   auto write = [&](const cv::Mat& img, const PanoMetadata* m, const std::string& path) {
     std::vector<uint8_t> jpeg;

@@ -1,4 +1,4 @@
-// opensphere register: the capture-time registration (os_register_pair_ex) on a
+// opennodal register: the capture-time registration (os_register_pair_ex) on a
 // recorded session, for tuning what the app measures while it captures.
 #include <cstdio>
 #include <cstdlib>
@@ -8,7 +8,7 @@
 #include <opencv2/imgcodecs.hpp>
 
 #include "geometry.h"
-#include "opensphere/opensphere.h"
+#include "opennodal/opennodal.h"
 #include "session.h"
 
 using namespace os;
@@ -45,7 +45,7 @@ static void one(const Session& s, int a, int b, double window) {
 
 int cmdRegister(int argc, char** argv) {
   if (argc < 1) {
-    fprintf(stderr, "usage: opensphere register <session_dir> [a b] [--window deg]\n");
+    fprintf(stderr, "usage: opennodal register <session_dir> [a b] [--window deg]\n");
     return 2;
   }
   Session s;

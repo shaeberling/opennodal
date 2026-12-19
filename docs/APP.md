@@ -1,6 +1,6 @@
 # The app
 
-OpenSphere's app is one Kotlin Multiplatform module, `:shared`, with two thin hosts: `app/`
+OpenNodal's app is one Kotlin Multiplatform module, `:shared`, with two thin hosts: `app/`
 (Android) and `iosApp/` (iOS). Everything a person sees and every decision about capture lives in
 `shared/src/commonMain`; the platforms answer only what only they can (camera, motion sensors,
 files, the gallery, keeping a long job alive).
@@ -20,7 +20,7 @@ files, the gallery, keeping a long job alive).
 | `shared/.../ui/` | Home, Capture, Stitch, Viewer, Photos (`FramesScreen`), Settings; `Perspective.kt` draws images through homographies |
 | `shared/src/androidMain` | JNI binding (`AndroidNativeCore`), CameraX, sensors, MediaStore, foreground service |
 | `shared/src/iosMain` | cinterop binding, AVFoundation, CoreMotion, Photos, background task |
-| `app/src/main/cpp` | `jni.cpp` and the CMake that builds `core/` into `libopensphere_jni.so` |
+| `app/src/main/cpp` | `jni.cpp` and the CMake that builds `core/` into `libopennodal_jni.so` |
 | `iosApp/` | the Xcode project: a window and `MainViewController()` |
 
 ## How a capture works
@@ -94,8 +94,8 @@ jitter and lets the normal auto-shutter fire; it then stitches, opens the viewer
 result to the gallery, so the whole app runs with nobody touching the screen:
 
 ```sh
-adb shell am start -S -n com.saschah.opensphere/.MainActivity --ez autopilot true
-xcrun simctl launch --terminate-running-process booted com.saschah.opensphere --autopilot
+adb shell am start -S -n com.saschah.opennodal/.MainActivity --ez autopilot true
+xcrun simctl launch --terminate-running-process booted com.saschah.opennodal --autopilot
 ```
 
 `--ez preview_only true` / `--preview-only` stops after the preview stitch;

@@ -145,7 +145,7 @@ Written by `os_stitch` (also returned in its buffer):
 ```json
 {
   "ok": true,
-  "software": "OpenSphere 0.1.3 (da2b32b)", "core_version": "0.1.3", "high_quality": false,
+  "software": "OpenNodal 0.1.3 (da2b32b)", "core_version": "0.1.3", "high_quality": false,
   "output": { "width": 8192, "height": 4096, "cropped_top": 0, "cropped_height": 4096 },
   "intrinsics": { "focal_px": 3101.7, "k1": -0.012, "k2": 0.003 },
   "frames": [ { "index": 0, "target": 8, "matches": 812, "flow_matches": 140, "rms_deg": 0.04, "rms_px": 1.1,

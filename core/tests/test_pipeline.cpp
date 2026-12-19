@@ -7,19 +7,19 @@
 #include <opencv2/core.hpp>
 
 #include "geometry.h"
-#include "opensphere/opensphere.h"
+#include "opennodal/opennodal.h"
 #include "test.h"
 
 int synthesizeForTest(const std::string& scene, const std::string& out, int w, int h, double imuNoise,
                       double exposureEv, uint64_t seed);
 
 TEST(synthetic_sphere_meets_m0_gate) {
-  std::string scene = std::string(OPENSPHERE_TESTDATA) + "/scenes/canary_wharf.jpg";
+  std::string scene = std::string(OPENNODAL_TESTDATA) + "/scenes/canary_wharf.jpg";
   if (!std::filesystem::exists(scene)) {
     std::fprintf(stderr, "  skipped: %s missing (run scripts/fetch-testdata.sh)\n", scene.c_str());
     return;
   }
-  std::string dir = std::filesystem::temp_directory_path().string() + "/opensphere_test_session";
+  std::string dir = std::filesystem::temp_directory_path().string() + "/opennodal_test_session";
   std::filesystem::remove_all(dir);
   CHECK(synthesizeForTest(scene, dir, 900, 1200, 2.0, 0.5, 11) == 0);
   os_stitch_options o;
@@ -39,9 +39,9 @@ TEST(synthetic_sphere_meets_m0_gate) {
 }
 
 TEST(cancel_from_progress_callback) {
-  std::string scene = std::string(OPENSPHERE_TESTDATA) + "/scenes/canary_wharf.jpg";
+  std::string scene = std::string(OPENNODAL_TESTDATA) + "/scenes/canary_wharf.jpg";
   if (!std::filesystem::exists(scene)) return;
-  std::string dir = std::filesystem::temp_directory_path().string() + "/opensphere_test_cancel";
+  std::string dir = std::filesystem::temp_directory_path().string() + "/opennodal_test_cancel";
   std::filesystem::remove_all(dir);
   CHECK(synthesizeForTest(scene, dir, 450, 600, 2.0, 0.0, 5) == 0);
   os_stitch_options o;
@@ -62,9 +62,9 @@ TEST(missing_session_reports_error) {
 }
 
 TEST(register_pair_recovers_rotation_through_imu_drift) {
-  std::string scene = std::string(OPENSPHERE_TESTDATA) + "/scenes/canary_wharf.jpg";
+  std::string scene = std::string(OPENNODAL_TESTDATA) + "/scenes/canary_wharf.jpg";
   if (!std::filesystem::exists(scene)) return;
-  std::string dir = std::filesystem::temp_directory_path().string() + "/opensphere_test_register";
+  std::string dir = std::filesystem::temp_directory_path().string() + "/opennodal_test_register";
   std::filesystem::remove_all(dir);
   CHECK(synthesizeForTest(scene, dir, 900, 1200, 0.0, 0.0, 3) == 0);
   // Frames 1 and 2 are neighbours on the horizon; read their true orientations.
@@ -96,9 +96,9 @@ TEST(register_pair_recovers_rotation_through_imu_drift) {
 // length unobservable, and the bundle once ran it off to 8e9 px and failed in
 // cv::resize. The stitch must keep the camera's focal and succeed.
 TEST(frames_without_rotation_keep_the_focal_length) {
-  std::string scene = std::string(OPENSPHERE_TESTDATA) + "/scenes/canary_wharf.jpg";
+  std::string scene = std::string(OPENNODAL_TESTDATA) + "/scenes/canary_wharf.jpg";
   if (!std::filesystem::exists(scene)) return;
-  std::string dir = std::filesystem::temp_directory_path().string() + "/opensphere_test_still";
+  std::string dir = std::filesystem::temp_directory_path().string() + "/opennodal_test_still";
   std::filesystem::remove_all(dir);
   CHECK(synthesizeForTest(scene, dir, 450, 600, 0.0, 0.0, 7) == 0);
   nlohmann::json j;
@@ -175,9 +175,9 @@ TEST(seams_survive_a_one_pixel_overlap) {
 // covered at least 90 % as fully as the best row; near the zenith the upper
 // frames stretch widest, so it kept a 316 px band of ceiling out of 4096.
 TEST(partial_circle_keeps_everything_that_was_covered) {
-  std::string scene = std::string(OPENSPHERE_TESTDATA) + "/scenes/canary_wharf.jpg";
+  std::string scene = std::string(OPENNODAL_TESTDATA) + "/scenes/canary_wharf.jpg";
   if (!std::filesystem::exists(scene)) return;
-  std::string dir = std::filesystem::temp_directory_path().string() + "/opensphere_test_partial";
+  std::string dir = std::filesystem::temp_directory_path().string() + "/opennodal_test_partial";
   std::filesystem::remove_all(dir);
   CHECK(synthesizeForTest(scene, dir, 450, 600, 0.5, 0.0, 5) == 0);
   nlohmann::json j;

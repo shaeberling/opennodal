@@ -1,4 +1,4 @@
-// OpenSphere: a Kotlin Multiplatform app (:shared) with two thin hosts (:app for
+// OpenNodal: a Kotlin Multiplatform app (:shared) with two thin hosts (:app for
 // Android, iosApp/ for iOS) over one C++ stitching core (core/).
 //
 // Versions follow /Users/sascha/source/TRS-80, where this combination is known

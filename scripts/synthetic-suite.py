@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Runs synthetic capture scenarios through the stitcher and scores them.
 
-Usage: scripts/synthetic-suite.py [--width 4096] [--only name] [--cli build/core/opensphere]
+Usage: scripts/synthetic-suite.py [--width 4096] [--only name] [--cli build/core/opennodal]
 Writes testdata/out/suite/<scenario>/ and prints a Markdown table (also saved
 as testdata/out/suite/results.md).
 """
@@ -41,7 +41,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--width", default="4096")
     ap.add_argument("--only")
-    ap.add_argument("--cli", default=os.path.join(ROOT, "build", "core", "opensphere"))
+    ap.add_argument("--cli", default=os.path.join(ROOT, "build", "core", "opennodal"))
     a = ap.parse_args()
     out = os.path.join(ROOT, "testdata", "out", "suite")
     os.makedirs(out, exist_ok=True)

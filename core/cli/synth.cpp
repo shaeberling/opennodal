@@ -1,4 +1,4 @@
-// opensphere synth: renders a virtual capture of an equirectangular scene at the
+// opennodal synth: renders a virtual capture of an equirectangular scene at the
 // planner's targets, with the imperfections of a handheld phone, and writes a
 // session (with ground truth) for the stitcher.
 #include <cstdio>
@@ -10,7 +10,7 @@
 #include <string>
 
 #include "geometry.h"
-#include "opensphere/opensphere.h"
+#include "opennodal/opennodal.h"
 #include "planner.h"
 #include "session.h"
 #include "sim.h"
@@ -64,7 +64,7 @@ int synthesize(const std::string& scenePath, const std::string& outDir, const Sy
   s.id = std::filesystem::path(outDir).filename().string();
   s.created = "2026-11-05T12:00:00Z";
   s.platform = "synthetic";
-  s.make = "OpenSphere";
+  s.make = "OpenNodal";
   s.model = "Synthetic camera";
   s.simulated = true;
   s.app_version = std::string(os_version()) + " (synth)";
@@ -142,7 +142,7 @@ int synthesize(const std::string& scenePath, const std::string& outDir, const Sy
 int cmdSynth(int argc, char** argv) {
   if (argc < 2) {
     fprintf(stderr,
-            "usage: opensphere synth <equirect> <session_dir> [--size WxH] [--hfov deg] [--overlap f]\n"
+            "usage: opennodal synth <equirect> <session_dir> [--size WxH] [--hfov deg] [--overlap f]\n"
             "  [--imu-noise deg] [--imu-drift deg] [--yaw-drift-rate deg/s] [--seconds-per-shot s]\n"
             "  [--jitter deg] [--roll deg] [--vignette a]\n"
             "  [--exposure-ev sigma] [--breathing frac] [--translation m --distance m] [--noise s]\n"
