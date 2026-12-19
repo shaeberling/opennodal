@@ -114,3 +114,7 @@ the 8192-wide stitch, the viewer, and a save to the gallery.
 - **iOS needs `NSMotionUsageDescription`** or the system ends the app on the first CoreMotion
   reading, and `CADisableMinimumFrameDurationOnPhone` or Compose throws at start-up. The window is
   made by `SceneDelegate` (iOS 27 SDK traps without scene lifecycle).
+- **iOS image bitmaps must be immutable.** Compose wraps a Skia bitmap in a new Image on every
+  draw call; a mutable one is copied and uploaded to the GPU each time. The viewer draws 6 × 64
+  cells, so that was 50–120 ms of copying per frame and a memory kill. `skiaBitmap` in
+  `Platform.ios.kt` calls `setImmutable()`; nothing may write into such a bitmap afterwards.

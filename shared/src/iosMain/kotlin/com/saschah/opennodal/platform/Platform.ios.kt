@@ -149,6 +149,11 @@ private fun skiaBitmap(bytes: ByteArray, w: Int, h: Int, alpha: ColorAlphaType):
     val bmp = Bitmap()
     bmp.allocPixels(ImageInfo(w, h, ColorType.RGBA_8888, alpha))
     bmp.installPixels(bytes)
+    // Compose draws a Skia bitmap by wrapping it in an Image on every draw call. A mutable
+    // bitmap is copied each time and uploaded to the GPU again (the viewer's 6 x 64 cells
+    // made that hundreds of 4 MB copies a frame: a frame rate of a few fps, then a memory
+    // kill). An immutable one is shared and its texture cached. Nothing writes these again.
+    bmp.setImmutable()
     return bmp.asComposeImageBitmap()
 }
 
