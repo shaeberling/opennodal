@@ -19,6 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import com.saschah.opennodal.core.GuardedSimScene
 import com.saschah.opennodal.core.OS_OK
 import com.saschah.opennodal.core.SimScene
 import com.saschah.opennodal.core.StitchCore
@@ -66,7 +67,7 @@ class SimulatedRig(
 ) : CameraController, OrientationSource {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val scene: SimScene? = scenePath?.let { core.openSim(it, options) }
+    private val scene: SimScene? = scenePath?.let { core.openSim(it, options) }?.let(::GuardedSimScene)
     val sceneMissing: Boolean get() = scene == null
 
     // Yaw/pitch of the optical axis, radians; roll for jitter.
