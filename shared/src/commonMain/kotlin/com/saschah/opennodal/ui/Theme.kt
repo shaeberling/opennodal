@@ -1,19 +1,22 @@
 package com.saschah.opennodal.ui
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -37,6 +40,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -54,6 +58,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -62,6 +67,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 
 /**
  * The Drawer look: glass over the picture, one lime signal colour, tabular figures for
@@ -107,7 +113,7 @@ val DarkOn = OnColors(
     accentInk = Lime,
     onAccent = Color(0xFF10140A),
     glassFill = Color(0x9E181A16),
-    glassStrongFill = Color(0xD9181A16),
+    glassStrongFill = Color(0xEB181A16),
     glassEdge = Color(0x24FFFFFF),
     glassHighlight = Color(0x2EFFFFFF),
     dotEmpty = Color(0x52FFFFFF),
@@ -182,10 +188,13 @@ object Type {
  * Glass: a translucent fill, a hairline edge and a highlight along the top. No drop shadow;
  * the edge and the highlight carry the depth.
  */
-fun Modifier.glass(c: OnColors, shape: Shape, strong: Boolean = false): Modifier =
+fun Modifier.glass(c: OnColors, shape: Shape, strong: Boolean = false): Modifier = glass(c, shape) { if (strong) 1f else 0f }
+
+/** The same, with [strength] from clear (0) to strong (1), read while drawing. */
+fun Modifier.glass(c: OnColors, shape: Shape, strength: () -> Float): Modifier =
     this.clip(shape)
-        .background(if (strong) c.glassStrongFill else c.glassFill, shape)
         .drawWithContent {
+            drawRect(lerp(c.glassFill, c.glassStrongFill, strength().coerceIn(0f, 1f)))
             drawContent()
             drawRect(
                 Brush.verticalGradient(0f to c.glassHighlight.copy(alpha = c.glassHighlight.alpha * 0.55f), 0.18f to Color.Transparent),
@@ -193,14 +202,28 @@ fun Modifier.glass(c: OnColors, shape: Shape, strong: Boolean = false): Modifier
         }
         .border(1.dp, c.glassEdge, shape)
 
-/** A press that gives: scales down on touch and springs back. */
+/** A press that gives: down at once, and even the quickest tap is seen; then it springs back past its size. */
 @Composable
 fun Modifier.pressable(enabled: Boolean = true, onClick: () -> Unit): Modifier {
     val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed && enabled) 0.93f else 1f, Motion.snappy(), label = "press")
-    return this.graphicsLayer { scaleX = scale; scaleY = scale }
+    val scale = remember { Animatable(1f) }
+    LaunchedEffect(source) {
+        source.interactions.collect { i ->
+            when (i) {
+                is PressInteraction.Press -> scale.animateTo(0.92f, tween(70))
+                is PressInteraction.Release, is PressInteraction.Cancel ->
+                    launch { scale.animateTo(1f, spring(dampingRatio = 0.45f, stiffness = 520f)) }
+            }
+        }
+    }
+    return this.graphicsLayer { scaleX = scale.value; scaleY = scale.value }
         .clickable(interactionSource = source, indication = null, enabled = enabled, onClick = onClick)
+}
+
+/** The handle at the top of a sheet that can be pulled away. */
+@Composable
+fun ColumnScope.SheetGrip() {
+    Box(Modifier.align(Alignment.CenterHorizontally).padding(top = 9.dp, bottom = 5.dp).width(36.dp).height(5.dp).clip(CircleShape).background(on.handle))
 }
 
 @Composable

@@ -144,6 +144,10 @@ interface BackgroundWork {
     fun end()
 }
 
+/** The status bar's icons: light ones over a dark screen, dark ones over a light one. */
+@Composable
+expect fun StatusBarIcons(light: Boolean)
+
 /** Runtime camera permission. */
 interface PermissionState {
     val granted: Boolean

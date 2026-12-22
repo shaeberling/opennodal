@@ -259,3 +259,7 @@ actual fun rememberCameraPermission(): PermissionState {
         }
     }
 }
+
+/** iOS picks them from the light or dark theme itself. */
+@Composable
+actual fun StatusBarIcons(light: Boolean) {}

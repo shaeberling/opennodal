@@ -2,16 +2,8 @@ package com.saschah.opennodal.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
@@ -24,9 +16,7 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -35,11 +25,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -49,7 +37,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -58,9 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.backhandler.BackHandler
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
@@ -72,14 +58,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.saschah.opennodal.capture.CaptureSession
 import com.saschah.opennodal.capture.CaptureUiState
-import com.saschah.opennodal.capture.GuideTarget
 import com.saschah.opennodal.capture.LockedCamera
 import com.saschah.opennodal.capture.ParallaxTip
 import com.saschah.opennodal.capture.SimulatedRig
-import com.saschah.opennodal.math.Intrinsics
-import com.saschah.opennodal.math.opticalAxis
-import com.saschah.opennodal.math.toDeg
-import com.saschah.opennodal.math.yawPitchOf
 import com.saschah.opennodal.platform.CameraController
 import com.saschah.opennodal.platform.LaunchOptions
 import com.saschah.opennodal.platform.OrientationSource
@@ -90,6 +71,8 @@ import com.saschah.opennodal.platform.rememberCameraPermission
 import com.saschah.opennodal.settings.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
@@ -147,11 +130,18 @@ private fun CaptureContent(
         CaptureSession(graph.core, graph.store, camera, orientation, settings, null, null)
     }
     val spec by camera.spec.collectAsState()
-    val ui by session.ui.collectAsState()
+    // The state changes with every motion sample, 200 times a second. What moves with the phone
+    // reads [live] while drawing; the screen itself is only composed again when a shot changes it.
+    val live = session.ui.collectAsState()
+    val ui by remember(session) { session.ui.map { it.still() }.distinctUntilChanged() }.collectAsState(session.ui.value.still())
+    val hint by remember(session) {
+        session.ui.map { s -> (s.message ?: hintFor(s, session.totalTargets)) to (s.message != null) }.distinctUntilChanged()
+    }.collectAsState(null to false)
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var showOnboarding by remember { mutableStateOf(!settings.onboardingSeen && !launch.autopilot) }
-    var expanded by remember { mutableStateOf(false) }
+    val drawer = rememberDrawerState()
+    var drawerTop by remember { mutableFloatStateOf(Float.MAX_VALUE) }
     var confirmClose by remember { mutableStateOf(false) }
     val taken = ui.undoable
     val canChangePlan = taken == 0 && !ui.capturing
@@ -211,7 +201,13 @@ private fun CaptureContent(
     fun close() {
         if (taken == 0) nav.back() else confirmClose = true
     }
-    BackHandler { if (confirmClose) confirmClose = false else close() }
+    BackHandler {
+        when {
+            confirmClose -> confirmClose = false
+            drawer.open -> drawer.set(false)
+            else -> close()
+        }
+    }
 
     if (!orientation.available) {
         Blocked(
@@ -226,12 +222,17 @@ private fun CaptureContent(
         val k = spec?.intrinsics
         if (k != null) {
             CaptureOverlay(
-                ui, session.targets, session.unfilled(), k,
+                live, ui, session.targets, k,
                 viewOrientation = { camera.previewTimeNs?.let { session.orientationAt(it) } },
+                bottom = { drawerTop },
                 Modifier.fillMaxSize(),
             )
         }
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = flash.value }.background(Color.White))
+        // With the drawer open, a tap beside it closes it.
+        if (drawer.open) {
+            Box(Modifier.fillMaxSize().clickable(interactionSource = null, indication = null, onClickLabel = "Close settings") { drawer.set(false) })
+        }
 
         // Top: close, and what the camera is locked to.
         Row(
@@ -267,7 +268,6 @@ private fun CaptureContent(
             Spacer(Modifier.weight(1f))
             // The hint, then the drawer.
             Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
-                val hint = ui.message ?: hintFor(ui, session.totalTargets)
                 AnimatedContent(
                     hint,
                     transitionSpec = {
@@ -275,10 +275,10 @@ private fun CaptureContent(
                             (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.9f))
                     },
                     label = "hint",
-                ) { h ->
+                ) { (h, alarm) ->
                     if (h != null) {
                         GlassChip {
-                            Text(h.uppercase(), style = Type.chip, color = if (h == ui.message) c.danger else c.text)
+                            Text(h.uppercase(), style = Type.chip, color = if (alarm) c.danger else c.text)
                         }
                     } else Spacer(Modifier.height(36.dp))
                 }
@@ -289,10 +289,11 @@ private fun CaptureContent(
                 total = session.totalTargets,
                 intrinsics = k,
                 settings = settings,
-                expanded = expanded,
+                live = live,
+                state = drawer,
+                onTop = { drawerTop = it },
                 canChangePlan = canChangePlan,
                 canFinish = (session.info?.session?.frames?.size ?: 0) >= 2,
-                onExpand = { expanded = it },
                 onUndo = { session.undoLast() },
                 onDone = { done() },
                 update = { f -> graph.settings.update(f) },
@@ -308,7 +309,7 @@ private fun CaptureContent(
                 graph.settings.update { it.copy(onboardingSeen = true) }
             }
         }
-        BottomCard(confirmClose) {
+        BottomCard(confirmClose, onDismiss = { confirmClose = false }) {
             StopSheet(
                 shots = taken,
                 canStitch = (session.info?.session?.frames?.size ?: 0) >= 2,
@@ -368,6 +369,9 @@ private fun formatFocus(diopters: Double): String {
     return if (m < 1) "${kotlin.math.round(m * 100).toInt()}CM" else "${kotlin.math.round(m * 10) / 10}M"
 }
 
+/** Without what moves with the phone. */
+private fun CaptureUiState.still() = copy(guide = null, orientation = null)
+
 private fun hintFor(ui: CaptureUiState, total: Int): String? {
     val g = ui.guide ?: return null
     if (g.nearest == null) return if (total > 0) "All $total taken · tap Done" else null
@@ -376,233 +380,6 @@ private fun hintFor(ui: CaptureUiState, total: Int): String? {
     if (!g.steady && g.errorRad < 6 * PI / 180) return "Hold still"
     g.countdownS?.let { return "Hold still" }
     return null
-}
-
-/**
- * The drawer: the settings as short tokens, the map of every target, Undo, the count and Done.
- * Pull it up (or tap the tokens) and the tokens become controls.
- */
-@Composable
-private fun CaptureDrawer(
-    ui: CaptureUiState,
-    targets: List<GuideTarget>,
-    total: Int,
-    intrinsics: Intrinsics?,
-    settings: Settings,
-    expanded: Boolean,
-    canChangePlan: Boolean,
-    canFinish: Boolean,
-    onExpand: (Boolean) -> Unit,
-    onUndo: () -> Unit,
-    onDone: () -> Unit,
-    update: ((Settings) -> Settings) -> Unit,
-) {
-    val c = on
-    var drag by remember { mutableStateOf(0f) }
-    val dragState = rememberDraggableState { d -> drag += d }
-    // The drawer rises with the screen.
-    val enter = remember { Animatable(0f) }
-    LaunchedEffect(Unit) {
-        delay(180)
-        enter.animateTo(1f, Motion.bouncy())
-    }
-    Column(
-        Modifier.fillMaxWidth().padding(8.dp).safeBottom()
-            .graphicsLayer { translationY = (1f - enter.value) * 420f }
-            .glass(c, RoundedCornerShape(36.dp), strong = expanded)
-            .draggable(
-                dragState, Orientation.Vertical,
-                onDragStarted = { drag = 0f },
-                onDragStopped = { v ->
-                    if (drag < -24f || v < -600f) onExpand(true)
-                    else if (drag > 24f || v > 600f) onExpand(false)
-                },
-            )
-            .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Box(
-            Modifier.align(Alignment.CenterHorizontally).width(56.dp).height(16.dp).pressable { onExpand(!expanded) },
-            contentAlignment = Alignment.Center,
-        ) { Box(Modifier.width(36.dp).height(5.dp).clip(CircleShape).background(c.handle)) }
-
-        AnimatedContent(
-            expanded,
-            transitionSpec = {
-                (fadeIn(tween(220, delayMillis = 60)) + slideInVertically(Motion.bouncy()) { if (targetState) it / 6 else -it / 6 }) togetherWith
-                    fadeOut(tween(120)) using SizeTransform(clip = false) { _, _ -> Motion.bouncy() }
-            },
-            label = "drawer",
-        ) { open ->
-            if (open) DrawerSettings(settings, canChangePlan, onCollapse = { onExpand(false) }, update = update)
-            else Tokens(settings) { onExpand(true) }
-        }
-
-        PlanMap(ui, targets, intrinsics, Modifier.fillMaxWidth().height(if (expanded) 64.dp else 84.dp))
-
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            ChipButton("Undo", glyph = Glyph.Undo, enabled = ui.undoable > 0 && !ui.capturing, onClick = onUndo)
-            Spacer(Modifier.weight(1f))
-            Row(verticalAlignment = Alignment.Bottom) {
-                RollingNumber(ui.filled.size, Type.number, c.text)
-                Text("/$total", style = Type.number, color = c.muted)
-            }
-            Spacer(Modifier.weight(1f))
-            val complete = total > 0 && ui.filled.size >= total
-            val pulse = rememberInfiniteTransition(label = "donePulse")
-            val breathe by pulse.animateFloat(1f, 1.06f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "breathe")
-            AccentButton(
-                "Done", Modifier.graphicsLayer { val s = if (complete) breathe else 1f; scaleX = s; scaleY = s },
-                enabled = canFinish, height = 46.dp, onClick = onDone,
-            )
-        }
-    }
-}
-
-@Composable
-private fun Tokens(settings: Settings, onClick: () -> Unit) {
-    val c = on
-    Row(
-        Modifier.fillMaxWidth().pressable(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        val tokens = listOf(
-            if (settings.outputWidth >= 16384) "16K" else "8K",
-            if (settings.highQuality) "HQ" else "STD",
-            if (settings.adaptiveExposure) "AE AUTO" else "AE LOCK",
-            "DOWN ${settings.nadirShots}",
-        )
-        for (t in tokens) {
-            Box(Modifier.height(26.dp).clip(CircleShape).background(c.chip).padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
-                Text(t, style = Type.chip, color = c.text, maxLines = 1)
-            }
-        }
-        Spacer(Modifier.weight(1f))
-        GlyphIcon(Glyph.ChevronUp, c.text, Modifier.size(16.dp), "Capture settings")
-    }
-}
-
-@Composable
-private fun DrawerSettings(settings: Settings, canChangePlan: Boolean, onCollapse: () -> Unit, update: ((Settings) -> Settings) -> Unit) {
-    val c = on
-    // 16K needs roughly 4x the memory of 8K; only offer it where that is comfortable.
-    val canDo16k = remember { Platform.totalMemoryBytes() >= 7L * 1024 * 1024 * 1024 }
-    val atFirstShot = if (canChangePlan) null else "Set at the first shot"
-    Column {
-        Row(Modifier.fillMaxWidth().pressable(onClick = onCollapse), verticalAlignment = Alignment.CenterVertically) {
-            Label("Capture settings", Modifier.weight(1f))
-            GlyphIcon(Glyph.ChevronDown, c.muted, Modifier.size(16.dp))
-        }
-        Spacer(Modifier.height(4.dp))
-        SettingLine("Size", if (canDo16k) null else "16K needs 8 GB of memory") {
-            Segmented(listOf(8192, 16384), settings.outputWidth, { if (it == 8192) "8K" else "16K" },
-                Modifier.width(segmentedWidth(2)), optionEnabled = { it == 8192 || canDo16k }) { v -> update { it.copy(outputWidth = v) } }
-        }
-        Hairline(Modifier.fillMaxWidth())
-        SettingLine("Stitch", null) {
-            Segmented(listOf(false, true), settings.highQuality, { if (it) "HIGH" else "STD" },
-                Modifier.width(segmentedWidth(2, 56.dp))) { v -> update { it.copy(highQuality = v) } }
-        }
-        Hairline(Modifier.fillMaxWidth())
-        SettingLine("Exposure", atFirstShot) {
-            Segmented(listOf(false, true), settings.adaptiveExposure, { if (it) "AUTO" else "LOCK" },
-                Modifier.width(segmentedWidth(2, 56.dp)), enabled = canChangePlan) { v -> update { it.copy(adaptiveExposure = v) } }
-        }
-        Hairline(Modifier.fillMaxWidth())
-        SettingLine("Shots straight down", atFirstShot) {
-            Segmented(listOf(0, 1, 2), settings.nadirShots, { it.toString() },
-                Modifier.width(segmentedWidth(3, 40.dp)), enabled = canChangePlan) { v -> update { it.copy(nadirShots = v) } }
-        }
-        Hairline(Modifier.fillMaxWidth())
-        SettingLine("Overlap", atFirstShot) {
-            Segmented(listOf(0.25, 0.3, 0.4), settings.overlap, { "${(it * 100).toInt()}%" },
-                Modifier.width(segmentedWidth(3, 48.dp)), enabled = canChangePlan) { v -> update { it.copy(overlap = v) } }
-        }
-    }
-}
-
-@Composable
-fun SettingLine(title: String, note: String?, control: @Composable () -> Unit) {
-    val c = on
-    Row(Modifier.fillMaxWidth().height(if (note != null) 58.dp else 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = Type.body, color = c.text)
-            if (note != null) Text(note, style = Type.bodySmall.copy(fontSize = Type.label.fontSize), color = c.muted)
-        }
-        control()
-    }
-}
-
-/**
- * Every target where it is on the sphere (an equirectangular map: one at each pole, the most on
- * the horizon, as the plan made them), the camera's view as a frame, and the next target
- * breathing. A new shot pops its dot and sends out a ring.
- */
-@Composable
-private fun PlanMap(ui: CaptureUiState, targets: List<GuideTarget>, k: Intrinsics?, modifier: Modifier) {
-    val c = on
-    val pops = remember(targets) { mutableStateMapOf<Int, Animatable<Float, AnimationVector1D>>() }
-    val ripples = remember(targets) { mutableStateMapOf<Int, Animatable<Float, AnimationVector1D>>() }
-    var known by remember(targets) { mutableStateOf<Set<Int>?>(null) }
-    LaunchedEffect(ui.filled, targets) {
-        val before = known
-        known = ui.filled
-        if (before == null) {
-            // What was there already appears without fuss.
-            for (i in ui.filled) pops[i] = Animatable(1f)
-            return@LaunchedEffect
-        }
-        for (i in ui.filled - before) {
-            val pop = Animatable(0f).also { pops[i] = it }
-            val ripple = Animatable(0f).also { ripples[i] = it }
-            launch { pop.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.4f, stiffness = 500f)) }
-            launch { ripple.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
-        }
-        for (i in before - ui.filled) pops.remove(i)
-    }
-    val t = rememberInfiniteTransition(label = "next")
-    val breathe by t.animateFloat(0f, 1f, infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Reverse), label = "nextBreathe")
-    val nextIndex = ui.guide?.nearest?.index
-    val q = ui.orientation
-    Canvas(modifier) {
-        val padX = 6.dp.toPx()
-        val padY = 7.dp.toPx()
-        val w = size.width - 2 * padX
-        val h = size.height - 2 * padY
-        fun x(yawDeg: Double) = (padX + (yawDeg + 180) / 360 * w).toFloat()
-        fun y(pitchDeg: Double) = (padY + (90 - pitchDeg) / 180 * h).toFloat()
-        drawLine(c.dotEmpty, Offset(padX, size.height / 2), Offset(size.width - padX, size.height / 2), 1.dp.toPx())
-        val base = 3.4.dp.toPx()
-        for (tg in targets) {
-            val p = Offset(x(tg.plan.yawDeg), y(tg.plan.pitchDeg))
-            val pop = pops[tg.index]?.value
-            if (pop != null && tg.index in ui.filled) {
-                ripples[tg.index]?.value?.takeIf { it in 0.001f..0.999f }?.let { r ->
-                    drawCircle(c.accentInk.copy(alpha = 1f - r), base + 12.dp.toPx() * r, p, style = Stroke(1.5.dp.toPx()))
-                }
-                drawCircle(c.accentInk, base * pop, p)
-            } else if (tg.index == nextIndex) {
-                drawCircle(c.text, base + breathe * 1.6.dp.toPx(), p, style = Stroke(1.5.dp.toPx()))
-            } else {
-                drawCircle(c.dotEmpty, 2.4.dp.toPx(), p)
-            }
-        }
-        // Where the camera looks, as big as what it sees.
-        if (q != null && k != null) {
-            val (yaw, pitch) = yawPitchOf(opticalAxis(q))
-            val fw = (k.hfovRad.toDeg() / 360 * w).toFloat()
-            val fh = (k.vfovRad.toDeg() / 180 * h).toFloat()
-            val cx = x(yaw.toDeg())
-            val cy = y(pitch.toDeg())
-            for (dx in listOf(-w, 0f, w)) {
-                drawRoundRect(
-                    c.text, Offset(cx + dx - fw / 2, cy - fh / 2), Size(fw, fh), CornerRadius(3.dp.toPx()),
-                    style = Stroke(1.5.dp.toPx()),
-                )
-            }
-        }
-    }
 }
 
 /**
@@ -640,7 +417,7 @@ private fun Onboarding(onDone: () -> Unit) {
         Modifier.padding(24.dp).glass(c, RoundedCornerShape(32.dp), strong = true).padding(22.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        SpinningGlobe(Modifier.size(64.dp).align(Alignment.CenterHorizontally))
+        Logo(Modifier.size(76.dp).align(Alignment.CenterHorizontally))
         Text("Turn the phone around the camera", style = Type.button.copy(fontSize = Type.title.fontSize * 0.7f), color = c.text)
         Text(
             "Stand in one spot and turn the phone around its lens, not around yourself. Put the crosshair on each " +
@@ -656,9 +433,10 @@ private fun StopSheet(shots: Int, canStitch: Boolean, onStitch: () -> Unit, onDi
     val c = on
     Column(
         Modifier.fillMaxWidth().padding(8.dp).safeBottom()
-            .glass(c, RoundedCornerShape(32.dp), strong = true).padding(18.dp),
+            .glass(c, RoundedCornerShape(32.dp), strong = true).padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        SheetGrip()
         Text("Stop this sphere?", style = Type.button, color = c.text)
         Text(
             "$shots ${if (shots == 1) "photo" else "photos"} so far. " +
@@ -702,13 +480,13 @@ fun CenterCard(visible: Boolean, content: @Composable () -> Unit) {
 }
 
 @Composable
-fun BottomCard(visible: Boolean, content: @Composable () -> Unit) {
+fun BottomCard(visible: Boolean, onDismiss: () -> Unit, scrolls: Boolean = false, content: @Composable () -> Unit) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         AnimatedVisibility(
             visible,
             enter = slideInVertically(Motion.bouncy()) { it } + fadeIn(),
             exit = slideOutVertically(Motion.settled()) { it } + fadeOut(),
-        ) { content() }
+        ) { PullAway(onDismiss, everywhere = !scrolls, content) }
     }
 }
 
@@ -721,7 +499,7 @@ fun Blocked(text: String, action: Pair<String, () -> Unit>? = null, onBack: () -
         verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        SpinningGlobe(Modifier.size(96.dp))
+        Logo(Modifier.size(104.dp))
         Text(text, style = Type.body, color = c.text, textAlign = TextAlign.Center)
         action?.let { (label, run) -> AccentButton(label, height = 50.dp, onClick = run) }
         ChipButton("Back", glyph = Glyph.Back, onClick = onBack)

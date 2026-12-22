@@ -27,6 +27,7 @@ import com.saschah.opennodal.core.StitchCore
 import com.saschah.opennodal.core.platformStitchCore
 import com.saschah.opennodal.platform.LaunchOptions
 import com.saschah.opennodal.platform.Platform
+import com.saschah.opennodal.platform.StatusBarIcons
 import com.saschah.opennodal.session.SessionStore
 import com.saschah.opennodal.settings.SettingsStore
 
@@ -89,6 +90,8 @@ fun OpenNodalApp(launch: LaunchOptions = LaunchOptions()) {
         val c = on
         Box(Modifier.fillMaxSize().background(c.background)) {
             BackHandler(enabled = stack.size > 1) { nav.back() }
+            // The camera and the viewer are dark in either theme.
+            StatusBarIcons(light = c.dark || stack.last() is Screen.Capture || stack.last() is Screen.Viewer)
             SharedTransitionLayout {
                 AnimatedContent(
                     targetState = stack,

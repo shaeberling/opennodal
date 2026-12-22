@@ -162,6 +162,8 @@ fun HomeScreen(graph: AppGraph, nav: Navigator) {
             Modifier.fillMaxWidth().safeTop().padding(start = 20.dp, end = 16.dp, top = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            Logo(Modifier.size(34.dp))
+            Spacer(Modifier.width(10.dp))
             Text("Spheres", style = Type.title, color = c.text)
             Spacer(Modifier.width(10.dp))
             RollingNumber(sessions?.size ?: 0, Type.numberSmall.copy(fontSize = 14.sp), c.muted, Modifier.padding(top = 8.dp))
@@ -319,7 +321,7 @@ private fun ScrollPan(img: androidx.compose.ui.graphics.ImageBitmap, scroll: () 
 }
 
 private fun metaOf(s: SessionInfo, stitching: Boolean): String {
-    val shots = "${s.session.frames.size} shots"
+    val shots = s.session.frames.size.let { if (it == 1) "1 shot" else "$it shots" }
     val state = when {
         stitching -> null
         s.panoPath.exists() || s.previewPath.exists() -> null
@@ -404,7 +406,7 @@ private fun ModeToggle(planets: Boolean, onChange: (Boolean) -> Unit) {
 private fun EmptyGallery(modifier: Modifier) {
     val c = on
     Column(modifier.padding(40.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        SpinningGlobe(Modifier.size(132.dp))
+        Logo(Modifier.size(148.dp))
         Spacer(Modifier.height(8.dp))
         Text("No spheres yet", style = Type.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = c.text)
         Text(
@@ -441,12 +443,12 @@ private fun SphereMenu(
             val info = shown ?: return@AnimatedVisibility
             var confirm by remember(info.id) { mutableStateOf(false) }
             val busy = running(info)
-            Column(
+            PullAway(onDismiss) { Column(
                 Modifier.fillMaxWidth().padding(8.dp).safeBottom()
-                    .glass(c, RoundedCornerShape(32.dp), strong = true).padding(horizontal = 16.dp, vertical = 10.dp),
+                    .glass(c, RoundedCornerShape(32.dp), strong = true).padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
             ) {
-                Box(Modifier.align(Alignment.CenterHorizontally).width(36.dp).height(5.dp).clip(CircleShape).background(c.handle))
-                Spacer(Modifier.height(14.dp))
+                SheetGrip()
+                Spacer(Modifier.height(8.dp))
                 Text(friendlyTime(localTimeOf(info.session.created, info.id)), style = Type.button, color = c.text)
                 Text(metaOf(info, busy), style = Type.bodySmall, color = c.muted)
                 Spacer(Modifier.height(10.dp))
@@ -458,7 +460,7 @@ private fun SphereMenu(
                     if (asking) MenuRow(Glyph.Trash, "Tap again to delete for good", c.danger, enabled = !busy) { onDelete(info) }
                     else MenuRow(Glyph.Trash, "Delete", c.danger, enabled = !busy) { confirm = true }
                 }
-            }
+            } }
         }
     }
 }

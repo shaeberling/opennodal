@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -364,7 +365,7 @@ fun ViewerScreen(graph: AppGraph, nav: Navigator, screen: Screen.Viewer, launch:
         }
 
         Scrim(showInfo) { showInfo = false }
-        BottomCard(showInfo) {
+        BottomCard(showInfo, onDismiss = { showInfo = false }, scrolls = true) {
             DetailsSheet(info?.session?.frames?.size ?: 0, report, stitchedWith, st?.running == true,
                 onCancel = { StitchJobs.cancel() }, onClose = { showInfo = false })
         }
@@ -390,10 +391,8 @@ private fun Developing(exists: Boolean, st: StitchJobState?, onStitch: () -> Uni
                 when (s) {
                     "running" -> {
                         val p by animateFloatAsState(st?.overall() ?: 0f, Motion.settled(), label = "devRing")
-                        Box(Modifier.size(150.dp), contentAlignment = Alignment.Center) {
-                            ProgressRing(p, Modifier.fillMaxSize(), width = 4f, color = Lime, track = Color.White.copy(alpha = 0.14f))
-                            SpinningGlobe(Modifier.size(92.dp))
-                        }
+                        // The ring closes as the sphere does: done, it is the logo.
+                        CompositionLocalProvider(LocalOn provides DarkOn) { Logo(Modifier.size(156.dp)) { p } }
                         Text("${(p * 100).toInt()}%", style = Type.number, color = Color.White)
                         Label(st?.stage?.ifEmpty { "starting" } ?: "starting", color = Color.White.copy(alpha = 0.6f))
                     }
@@ -404,7 +403,7 @@ private fun Developing(exists: Boolean, st: StitchJobState?, onStitch: () -> Uni
                     }
                     "missing" -> Text("This sphere is gone.", style = Type.body, color = Color.White)
                     else -> {
-                        SpinningGlobe(Modifier.size(110.dp))
+                        CompositionLocalProvider(LocalOn provides DarkOn) { Logo(Modifier.size(120.dp)) }
                         Text("Not stitched yet", style = Type.button, color = Color.White)
                         AccentButton("Stitch", glyph = Glyph.Sphere, height = 50.dp, onClick = onStitch)
                     }
@@ -419,9 +418,10 @@ private fun DetailsSheet(frames: Int, report: StitchReport?, stitchedWith: Strin
     val c = on
     Column(
         Modifier.fillMaxWidth().padding(8.dp).safeBottom()
-            .glass(c, RoundedCornerShape(32.dp), strong = true).padding(18.dp),
+            .glass(c, RoundedCornerShape(32.dp), strong = true).padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
+        SheetGrip()
         Row(verticalAlignment = Alignment.CenterVertically) {
             Label("Details", Modifier.weight(1f))
             GlyphIcon(Glyph.Close, c.muted, Modifier.size(18.dp).pressable(onClick = onClose), "Close")

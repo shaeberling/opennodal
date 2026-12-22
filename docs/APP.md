@@ -18,7 +18,7 @@ files, the gallery, keeping a long job alive).
 | `shared/.../core/StitchCore.kt` | the C core as Kotlin sees it; `platformStitchCore()` |
 | `shared/.../session/` | session.json / report.json models (kotlinx.serialization), the on-disk store, `log.txt` (`SessionLog`), *Export* (`SessionExport`, a stored-only `ZipWriter`) |
 | `shared/.../stitch/StitchJobs.kt` | preview stitch, then full resolution, then the viewer's cube faces |
-| `shared/.../ui/` | Home, Capture, Stitch, Viewer, Photos (`FramesScreen`), Settings; `Perspective.kt` draws images through homographies |
+| `shared/.../ui/` | Home, Capture, Viewer, Photos (`FramesScreen`), Settings; `Perspective.kt` draws images through homographies |
 | `shared/src/androidMain` | JNI binding (`AndroidNativeCore`), CameraX, sensors, MediaStore, foreground service |
 | `shared/src/iosMain` | cinterop binding, AVFoundation, CoreMotion, Photos, background task |
 | `app/src/main/cpp` | `jni.cpp` and the CMake that builds `core/` into `libopennodal_jni.so` |
@@ -74,6 +74,16 @@ files, the gallery, keeping a long job alive).
 5. session.json is rewritten atomically after every frame, so a capture survives the app being
    closed and can be re-stitched at any time. A finished sphere is not shot into again: *Done*
    ends the session and opens the viewer, which stitches it.
+
+Every mark on the live view is drawn over its own dark halo (`marks` in `CaptureOverlay.kt`), so it shows
+on a lamp or a white wall too. The screen is composed again only when a shot changes it: what follows
+the phone's motion (200 samples a second) is read while drawing.
+
+What a finger can move follows it exactly, from the first pixel, and carries on with its speed when let
+go (`Drag.kt`): the capture drawer, where every part is a function of how far it is open and each token
+becomes its control's chosen segment, and the sheets, which can be pulled away. The logo (`Logo.kt`)
+is also the stitch's progress: its ring closes as the sphere does. `scripts/make-logo.py` makes the
+app icons and `docs/logo.svg` from the same numbers.
 
 The overlay draws each captured frame's thumbnail through the homography
 `view · K · R_curᵀ · R_frame · K⁻¹ · thumb→frame`, so the sphere visibly fills up without GL; the

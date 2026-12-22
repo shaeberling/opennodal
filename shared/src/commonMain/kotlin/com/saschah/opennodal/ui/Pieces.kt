@@ -161,37 +161,6 @@ fun RollingNumber(value: Int, style: TextStyle, color: Color, modifier: Modifier
     ) { v -> Text(v.toString(), style = style, color = color) }
 }
 
-/** A wireframe globe turning slowly: the empty gallery's illustration. */
-@Composable
-fun SpinningGlobe(modifier: Modifier = Modifier) {
-    val c = on
-    val t = rememberInfiniteTransition(label = "globe")
-    val spin by t.animateFloat(0f, 1f, infiniteRepeatable(tween(9000, easing = LinearEasing)), label = "spin")
-    Canvas(modifier) {
-        val r = size.minDimension / 2 * 0.92f
-        val cx = size.width / 2
-        val cy = size.height / 2
-        val sw = 1.4.dp.toPx()
-        drawCircle(c.muted, r, Offset(cx, cy), style = Stroke(sw))
-        // Parallels.
-        for (k in -2..2) {
-            if (k == 0) continue
-            val lat = k * 30f * PI.toFloat() / 180f
-            val y = cy - r * sin(lat)
-            val rr = r * cos(lat)
-            drawOval(c.muted.copy(alpha = 0.55f), Offset(cx - rr, y - rr * 0.12f), Size(2 * rr, rr * 0.24f), style = Stroke(sw))
-        }
-        drawLine(c.accentInk, Offset(cx - r, cy), Offset(cx + r, cy), sw * 1.4f)
-        // Meridians, turning.
-        for (k in 0 until 6) {
-            val phase = (spin + k / 6f) % 1f
-            val w = r * cos(phase * PI.toFloat())
-            val front = sin(phase * PI.toFloat()) > 0
-            drawOval(c.muted.copy(alpha = if (front) 0.8f else 0.25f), Offset(cx - kotlin.math.abs(w), cy - r), Size(2 * kotlin.math.abs(w), 2 * r), style = Stroke(sw))
-        }
-    }
-}
-
 /** Shared bounds when the scopes are there, nothing otherwise (previews, tests). */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
