@@ -1,6 +1,7 @@
 package com.saschah.opennodal.ui
 
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageShader
 import com.saschah.opennodal.platform.decodeImageFile
 import com.saschah.opennodal.platform.rgbaToImageBitmap
 import com.saschah.opennodal.session.SessionInfo
@@ -16,7 +17,10 @@ import kotlin.math.floor
 import kotlin.math.sqrt
 
 /** A sphere's two faces in the gallery: the panorama, and the same as a little planet. */
-class SphereThumb(val pano: ImageBitmap, val planet: ImageBitmap)
+class SphereThumb(val pano: ImageBitmap, val planet: ImageBitmap) {
+    /** The panorama as a paint, for drawing it bent ([drawCurl]). */
+    val shader by lazy { ImageShader(pano) }
+}
 
 /**
  * Gallery thumbnails, made once per stitched result and kept in memory: decoding a preview and
@@ -71,7 +75,7 @@ fun littlePlanet(equirect: ImageBitmap, size: Int): ImageBitmap {
     val out = ByteArray(size * size * 4)
     val half = size / 2.0
     // r = c * tan(phi / 2), phi measured from the nadir: the horizon (phi = 90°) at r = c.
-    val c = 0.5
+    val c = PLANET_HORIZON
     for (y in 0 until size) {
         for (x in 0 until size) {
             val dx = (x + 0.5 - half) / half
@@ -81,8 +85,9 @@ fun littlePlanet(equirect: ImageBitmap, size: Int): ImageBitmap {
             if (r > 1.0) continue
             val phi = 2 * atan(r / c)
             val pitch = phi - PI / 2
-            // Yaw 0 (the middle of the panorama) at the bottom, turning clockwise.
-            val yaw = atan2(dx, dy)
+            // Yaw 0 (the middle of the panorama) at the top, turning clockwise, as it is seen from
+            // above: the other way round everything would be mirrored.
+            val yaw = atan2(dx, -dy)
             val u = ((yaw + PI) / (2 * PI)) * w - 0.5
             val v = ((PI / 2 - pitch) / PI) * h - 0.5
             val argb = bilinear(src, w, h, u, v)

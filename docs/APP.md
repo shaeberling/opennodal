@@ -85,6 +85,10 @@ becomes its control's chosen segment, and the sheets, which can be pulled away. 
 is also the stitch's progress: its ring closes as the sphere does. `scripts/make-logo.py` makes the
 app icons and `docs/logo.svg` from the same numbers.
 
+In the gallery a panorama really curls up into its little planet and back (`Curl.kt`, a mesh drawn by
+`Gallery.kt`): a planet is the strip bent round until its ends meet, with the middle of the panorama
+at the top. For a switch the other layout is laid out unseen first, scrolled to the same spheres.
+
 The overlay draws each captured frame's thumbnail through the homography
 `view · K · R_curᵀ · R_frame · K⁻¹ · thumb→frame`, so the sphere visibly fills up without GL; the
 viewer draws the six cube faces (`os_equirect_to_cube`) the same way, split into 8 × 8 cells so

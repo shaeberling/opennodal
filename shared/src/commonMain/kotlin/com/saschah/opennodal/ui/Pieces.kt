@@ -16,6 +16,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -27,6 +28,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -73,38 +75,10 @@ fun friendlyTime(t: LocalDateTime?): String {
 fun compactTime(t: LocalDateTime?): String =
     if (t == null) "—" else "${MONTHS[t.month.ordinal].uppercase()} ${t.day} ${two(t.hour)}:${two(t.minute)}"
 
-/**
- * A panorama in a card, turning: the strip is drawn twice side by side so it wraps, and [yawPx]
- * slides it, so the gallery's panoramas pan as you scroll past them.
- */
+/** A panorama in a card: its middle, filling the card. It stays put while the gallery scrolls. */
 @Composable
-fun PanoStrip(image: ImageBitmap, yawPx: Float, modifier: Modifier = Modifier, alpha: Float = 1f) {
-    Canvas(modifier) {
-        // Scale the panorama to the card's height (a little over, so its width wraps in view).
-        val scale = size.height / image.height * 1.15f
-        val w = image.width * scale
-        val h = image.height * scale
-        val top = (size.height - h) / 2
-        var x = -(((yawPx % w) + w) % w)
-        while (x < size.width) {
-            drawImage(
-                image, IntOffset.Zero, IntSize(image.width, image.height),
-                IntOffset(x.roundToInt(), top.roundToInt()), IntSize(w.roundToInt() + 1, h.roundToInt()), alpha = alpha,
-            )
-            x += w
-        }
-    }
-}
-
-/** A little planet, turned by [rotation] degrees. */
-@Composable
-fun PlanetDisc(image: ImageBitmap, rotation: Float, modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        rotate(rotation) {
-            drawImage(image, IntOffset.Zero, IntSize(image.width, image.height), IntOffset.Zero,
-                IntSize(size.width.roundToInt(), size.height.roundToInt()))
-        }
-    }
+fun PanoImage(image: ImageBitmap, modifier: Modifier = Modifier) {
+    Image(image, contentDescription = null, modifier = modifier, contentScale = ContentScale.Crop)
 }
 
 /**

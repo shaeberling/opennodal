@@ -2,19 +2,15 @@ package com.saschah.opennodal.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedVisibilityScope
-import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -33,29 +29,17 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -116,41 +100,7 @@ fun HomeScreen(graph: AppGraph, nav: Navigator) {
         when {
             list == null -> {}
             list.isEmpty() -> EmptyGallery(Modifier.align(Alignment.Center))
-            else -> AnimatedContent(
-                targetState = planets,
-                transitionSpec = { fadeIn(tween(260, delayMillis = 60)) togetherWith fadeOut(tween(200)) },
-                label = "galleryMode",
-            ) { round ->
-                val modeScope = this
-                if (round) {
-                    val grid = rememberLazyGridState()
-                    LazyVerticalGrid(
-                        GridCells.Fixed(2), state = grid, contentPadding = contentPadding,
-                        horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(22.dp),
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        itemsIndexed(list, key = { _, s -> s.id }) { i, s ->
-                            Arrive(s.id, i, arrived, Modifier.animateItem()) {
-                                PlanetCell(s, job, i % 2 == 0, gridScroll(grid), modeScope,
-                                    onOpen = { nav.push(Screen.Viewer(s.id)) }, onMenu = { selected = s })
-                            }
-                        }
-                    }
-                } else {
-                    val lazy = rememberLazyListState()
-                    LazyColumn(
-                        state = lazy, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(18.dp),
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        itemsIndexed(list, key = { _, s -> s.id }) { i, s ->
-                            Arrive(s.id, i, arrived, Modifier.animateItem()) {
-                                PanoCard(s, job, listScroll(lazy), modeScope,
-                                    onOpen = { nav.push(Screen.Viewer(s.id)) }, onMenu = { selected = s })
-                            }
-                        }
-                    }
-                }
-            }
+            else -> Gallery(list, job, planets, contentPadding, arrived, onOpen = { nav.push(Screen.Viewer(it.id)) }, onMenu = { selected = it })
         }
 
         // The header floats over the list, which fades out under it.
@@ -164,10 +114,7 @@ fun HomeScreen(graph: AppGraph, nav: Navigator) {
         ) {
             Logo(Modifier.size(34.dp))
             Spacer(Modifier.width(10.dp))
-            Text("Spheres", style = Type.title, color = c.text)
-            Spacer(Modifier.width(10.dp))
-            RollingNumber(sessions?.size ?: 0, Type.numberSmall.copy(fontSize = 14.sp), c.muted, Modifier.padding(top = 8.dp))
-            Spacer(Modifier.weight(1f))
+            Text("OpenNodal", Modifier.weight(1f), style = Type.title.copy(fontSize = 26.sp), color = c.text, maxLines = 1, softWrap = false)
             ModeToggle(planets) { v -> graph.settings.update { it.copy(galleryPlanets = v) } }
             Spacer(Modifier.width(10.dp))
             GlassIconButton(Glyph.Gear, "Settings") { nav.push(Screen.Settings) }
@@ -206,18 +153,9 @@ fun HomeScreen(graph: AppGraph, nav: Navigator) {
     }
 }
 
-/** Scroll distance, roughly, for the scroll-linked motion: rows are about this tall. */
-private fun listScroll(state: LazyListState): () -> Float = {
-    state.firstVisibleItemIndex * 240f + state.firstVisibleItemScrollOffset
-}
-
-private fun gridScroll(state: LazyGridState): () -> Float = {
-    (state.firstVisibleItemIndex / 2) * 220f + state.firstVisibleItemScrollOffset
-}
-
 /** A sphere arriving: it rises and settles, a beat after the one before it. */
 @Composable
-private fun Arrive(id: String, index: Int, arrived: MutableSet<String>, modifier: Modifier, content: @Composable () -> Unit) {
+fun Arrive(id: String, index: Int, arrived: MutableSet<String>, modifier: Modifier, content: @Composable () -> Unit) {
     val first = id !in arrived
     val progress = remember { Animatable(if (first) 0f else 1f) }
     LaunchedEffect(id) {
@@ -266,11 +204,14 @@ private fun progressOf(s: SessionInfo, job: StitchJobState?): Float? =
     job?.takeIf { it.sessionId == s.id && it.running }?.overall()
 
 @Composable
-private fun PanoCard(
+fun PanoCard(
     s: SessionInfo,
     job: StitchJobState?,
-    scroll: () -> Float,
-    modeScope: AnimatedVisibilityScope,
+    covers: Covers,
+    /** It opens into the viewer from here: only one of the two layouts can claim that. */
+    shared: Boolean,
+    coverAlpha: () -> Float,
+    captionAlpha: () -> Float,
     onOpen: () -> Unit,
     onMenu: () -> Unit,
 ) {
@@ -278,19 +219,17 @@ private fun PanoCard(
     val thumb = rememberThumb(s, job)
     val progress = progressOf(s, job)
     val time = remember(s.id) { localTimeOf(s.session.created, s.id) }
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(CARD_CORNER)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(2.1f)
-                .sharedSphere("mode-${s.id}", modeScope)
-                .sharedSphere("open-${s.id}", LocalScreenScope.current)
+            Modifier.fillMaxWidth().aspectRatio(2.1f).cover(s.id, covers).graphicsLayer { alpha = coverAlpha() }
+                .sharedSphere("open-${s.id}", LocalScreenScope.current.takeIf { shared })
                 .sphereGestures(onOpen, onMenu)
                 .clip(shape).background(c.chip),
         ) {
             val img = thumb?.pano
             if (img != null) {
-                // Panoramas turn as the gallery scrolls past them.
-                ScrollPan(img, scroll)
+                PanoImage(img, Modifier.fillMaxSize())
             } else {
                 Developing(Modifier.fillMaxSize())
             }
@@ -305,19 +244,12 @@ private fun PanoCard(
                 }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().graphicsLayer { alpha = captionAlpha() }.padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(friendlyTime(time), style = Type.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = c.text,
                 modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(metaOf(s, progress != null), style = Type.bodySmall, color = c.muted, maxLines = 1)
         }
     }
-}
-
-/** The card's panorama, slid sideways by the scroll. */
-@Composable
-private fun ScrollPan(img: androidx.compose.ui.graphics.ImageBitmap, scroll: () -> Float) {
-    val yaw by remember { derivedStateOf { scroll() * 0.35f } }
-    PanoStrip(img, yaw, Modifier.fillMaxSize())
 }
 
 private fun metaOf(s: SessionInfo, stitching: Boolean): String {
@@ -332,12 +264,14 @@ private fun metaOf(s: SessionInfo, stitching: Boolean): String {
 }
 
 @Composable
-private fun PlanetCell(
+fun PlanetCell(
     s: SessionInfo,
     job: StitchJobState?,
-    left: Boolean,
-    scroll: () -> Float,
-    modeScope: AnimatedVisibilityScope,
+    covers: Covers,
+    /** It opens into the viewer from here: only one of the two layouts can claim that. */
+    shared: Boolean,
+    coverAlpha: () -> Float,
+    captionAlpha: () -> Float,
     onOpen: () -> Unit,
     onMenu: () -> Unit,
 ) {
@@ -345,31 +279,24 @@ private fun PlanetCell(
     val thumb = rememberThumb(s, job)
     val progress = progressOf(s, job)
     val time = remember(s.id) { localTimeOf(s.session.created, s.id) }
-    // Planets roll in as the mode changes, and turn like gears as you scroll: the two columns
-    // in opposite directions.
-    val roll by modeScope.transition.animateFloat(
-        transitionSpec = { spring(dampingRatio = 0.7f, stiffness = 90f) }, label = "planetRoll",
-    ) { if (it == EnterExitState.Visible) 0f else -160f }
-    val gear by remember { derivedStateOf { scroll() * 0.25f * if (left) 1f else -1f } }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Box(Modifier.fillMaxWidth().aspectRatio(1f)) {
             Box(
-                Modifier.matchParentSize().padding(7.dp)
-                    .sharedSphere("mode-${s.id}", modeScope)
-                    .sharedSphere("open-${s.id}", LocalScreenScope.current)
+                Modifier.matchParentSize().padding(7.dp).cover(s.id, covers).graphicsLayer { alpha = coverAlpha() }
+                    .sharedSphere("open-${s.id}", LocalScreenScope.current.takeIf { shared })
                     .sphereGestures(onOpen, onMenu)
                     .clip(CircleShape).background(c.chip),
             ) {
                 val img = thumb?.planet
-                if (img != null) PlanetDisc(img, roll + gear, Modifier.fillMaxSize())
+                if (img != null) Image(img, contentDescription = null, Modifier.fillMaxSize())
                 else Developing(Modifier.fillMaxSize(), round = true)
             }
             if (progress != null) {
                 val shown by animateFloatAsState(progress, Motion.settled(), label = "planetProgress")
-                ProgressRing(shown, Modifier.matchParentSize())
+                ProgressRing(shown, Modifier.matchParentSize().graphicsLayer { alpha = captionAlpha() })
             }
         }
-        Column(Modifier.padding(horizontal = 4.dp)) {
+        Column(Modifier.graphicsLayer { alpha = captionAlpha() }.padding(horizontal = 4.dp)) {
             Text(compactTime(time), style = Type.chip, color = c.text, maxLines = 1)
             Text(
                 (if (progress != null) "STITCHING ${(progress * 100).toInt()}%" else metaOf(s, false)).uppercase(),
