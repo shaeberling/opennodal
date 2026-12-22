@@ -198,9 +198,15 @@ private fun CaptureContent(
             }
         }
     }
+    // Done waits for a photo in flight, so it is not lost.
+    var finishing by remember { mutableStateOf(false) }
+    LaunchedEffect(finishing, ui.capturing) {
+        if (finishing && !ui.capturing) session.info?.id?.let { nav.replace(Screen.Viewer(it, Screen.nextVisit())) }
+    }
     fun done() {
         rig?.stopAutopilot()
-        session.info?.id?.let { nav.replace(Screen.Viewer(it, Screen.nextVisit())) }
+        session.finishUp()
+        finishing = true
     }
     fun close() {
         if (taken == 0) nav.back() else confirmClose = true

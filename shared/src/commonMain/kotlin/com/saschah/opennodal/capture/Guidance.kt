@@ -92,6 +92,12 @@ data class ShutterRules(
     val maxLockedRateRadPerS: Double = 8.0 * DEG,
     /** Past the countdown, the rate allowed doubles every this long until the shutter fires. */
     val relaxNs: Long = 1_000_000_000L,
+    /** A photo whose measured motion blur is over this (full-frame pixels) is taken again ... */
+    val retakeBlurPx: Double = 3.0,
+    /** ... at most this many times, keeping the sharpest ... */
+    val maxRetakes: Int = 2,
+    /** ... each time waiting at most this long for the phone to be still enough. */
+    val retakeWaitNs: Long = 700_000_000L,
 ) {
     /** Before a run's first shot, and whenever the camera is not locked. */
     val firstPace: ShutterPace get() = ShutterPace(holdNs, maxRateRadPerS)

@@ -82,6 +82,9 @@ class SessionStore(val root: Path, private val fs: FileSystem = FileSystem.SYSTE
         if (fs.exists(path)) fs.delete(path)
     }
 
+    /** Puts [from] in the place of [to]. */
+    fun replaceFile(from: Path, to: Path) = fs.atomicMove(from, to)
+
     fun ensureDir(path: Path) = fs.createDirectories(path)
 
     /**

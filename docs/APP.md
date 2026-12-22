@@ -51,6 +51,11 @@ files, the gallery, keeping a long job alive).
    the exposure by 2 px (between 1 and 3°/s): about 0.4 s in daylight. Around the next target the
    overlay shows the progress ring (with the seconds during the first countdown), and a ring with
    an arrow for which way and how far to turn the phone upright. The simulated camera holds 0.3 s.
+   Right after a shot the app measures its motion blur from the orientations recorded during the
+   exposure (`motionBlurPx`; `log.txt` has it per frame). Over 3 px of the full frame it takes the
+   photo again as soon as the phone is still, at most twice, and keeps the sharpest. That is what
+   stands in for optical stabilisation, which is off: it shifts the picture by an amount the phone
+   does not report, so the targets would swim and the frames would not be where their tags say.
 3. The first shot locks focus, white balance and (unless *Unlock exposure*) exposure, metered
    where the user is pointing — the horizon, in practice. *Undo* removes the run's last frame
    (from session.json, disk, the overlay and the drift filter, which is rebuilt from the others);

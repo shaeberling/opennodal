@@ -12,6 +12,7 @@ import com.saschah.opennodal.math.toDeg
 import com.saschah.opennodal.math.worldFromCamera
 import com.saschah.opennodal.platform.CameraController
 import com.saschah.opennodal.platform.CameraSpec
+import com.saschah.opennodal.platform.CapturedFrame
 import com.saschah.opennodal.platform.OrientationSource
 import com.saschah.opennodal.platform.Platform
 import com.saschah.opennodal.platform.decodeImageFile
@@ -29,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -296,7 +298,7 @@ class CaptureSession(
             val rel = SessionStore.frameName(number)
             val path = (current.dir / rel).toString()
             if (n == runStart + 1) camera.diagnostics()?.let { log("Camera", it) }
-            val shot = camera.capture(path)
+            val shot = captureSharp(path, target, n)
             if (!shot.ok) {
                 log("Capture", "frame $n (target $target) failed: ${shot.error}")
                 state.value = state.value.copy(message = "Capture failed: ${shot.error}")
@@ -372,6 +374,79 @@ class CaptureSession(
             shutter.busy = false
             state.value = state.value.copy(capturing = false)
         }
+    }
+
+    /** How far the scene moved during [shot]'s exposure, in its pixels; null when not known (or simulated: always sharp). */
+    private fun blurOf(shot: CapturedFrame): Double? {
+        if (camera.isSimulated) return null
+        val cam = info?.session?.camera ?: return null
+        // The middle row's exposure: the rows are read one after another.
+        val mid = shot.tNs + ((shot.readoutS ?: 0.0) * 1e9 / 2).toLong()
+        return motionBlurPx(buffer, mid, shot.exposureS ?: return null, shot.focalPx ?: cam.focalPx, cam.imageWidth)
+    }
+
+    /**
+     * Takes a photo to [path], and again if the phone turned too much while it
+     * was exposed: the shutter fires when the phone is still, but the exposure
+     * comes a moment later. Keeps the sharpest. It gives up when the phone
+     * leaves the target, will not hold stiller than the photo it has, or the
+     * capture is being finished, so there is always a photo.
+     */
+    private suspend fun captureSharp(path: String, target: Int, n: Int): CapturedFrame {
+        var best = camera.capture(path)
+        if (!best.ok) return best
+        var bestBlur = blurOf(best) ?: return best
+        val first = bestBlur
+        val again = "$path.again.jpg"
+        var retakes = 0
+        while (bestBlur > rules.retakeBlurPx && retakes < rules.maxRetakes) {
+            state.value = state.value.copy(message = "Blurred, hold still")
+            if (!waitForStill(best, bestBlur, target)) break
+            retakes++
+            val shot = camera.capture(again)
+            val blur = if (shot.ok) blurOf(shot) else null
+            if (blur != null && blur < bestBlur) {
+                store.replaceFile(again.toPath(), path.toPath())
+                best = shot
+                bestBlur = blur
+            } else {
+                store.deleteFile(again.toPath())
+            }
+        }
+        log(
+            "Capture", "frame $n: motion blur ${tenths(first)} px" +
+                if (first > rules.retakeBlurPx) ", taken again $retakes time(s): kept ${tenths(bestBlur)} px" else "",
+        )
+        return best
+    }
+
+    private fun tenths(v: Double) = kotlin.math.round(v * 10) / 10
+
+    /** Waits until the phone is still enough for a better photo of [target] than one blurred by [blurPx]; false: not going to happen. */
+    private suspend fun waitForStill(shot: CapturedFrame, blurPx: Double, target: Int): Boolean {
+        val dir = targets.getOrNull(target)?.dir ?: return false
+        val exposure = shot.exposureS ?: return false
+        val focal = shot.focalPx ?: info?.session?.camera?.focalPx ?: return false
+        val limit = rules.lockedPace(exposure, focal, shot.readoutS).maxRateRadPerS
+        val until = Platform.nowNs() + rules.retakeWaitNs
+        while (true) {
+            if (finishing) return false
+            val q = corrected.latest()?.q ?: return false
+            val off = com.saschah.opennodal.math.angleBetween(com.saschah.opennodal.math.opticalAxis(q), dir)
+            if (off > rules.keepErrorRad) return false
+            val rate = corrected.angularRate() ?: return false
+            if (rate < limit) return true
+            // Out of time: once more only if it still promises to be clearly better.
+            if (Platform.nowNs() > until) return rate * exposure * focal < blurPx / 2
+            delay(10)
+        }
+    }
+
+    /** Set once the user is done: a photo in flight is kept as it is rather than taken again. */
+    @kotlin.concurrent.Volatile private var finishing = false
+
+    fun finishUp() {
+        finishing = true
     }
 
     /**
