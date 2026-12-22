@@ -1,12 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- A sphere with a meridian and the equator. -->
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="4" android:fillColor="#00000000"
-        android:pathData="M54,30 a24,24 0 1,0 0.01,0 z" />
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:fillColor="#00000000"
-        android:pathData="M54,30 a10,24 0 1,0 0.01,0 z" />
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="3" android:fillColor="#00000000"
-        android:pathData="M30,54 L78,54" />
+<!-- Made by scripts/make-logo.py. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M36.76,54.00 a17.24,17.24 0 1,0 34.48,0 a17.24,17.24 0 1,0 -34.48,0 z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="60.34" android:centerY="47.66" android:gradientRadius="24.14">
+                <item android:offset="0" android:color="#F6FFD2" />
+                <item android:offset="0.35" android:color="#C8F03C" />
+                <item android:offset="0.75" android:color="#35B27E" />
+                <item android:offset="1" android:color="#0E5A52" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:strokeColor="#C8F03C" android:strokeWidth="4.82" android:strokeLineCap="round" android:pathData="M79.14,45.34 A26.59,26.59 0 1 1 62.66,28.86" />
+    <path android:fillColor="#FFFFFF" android:pathData="M67.98,35.20 a4.82,4.82 0 1,0 9.64,0 a4.82,4.82 0 1,0 -9.64,0 z" />
 </vector>

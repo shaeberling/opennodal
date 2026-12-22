@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1D2416"/><stop offset="1" stop-color="#080A05"/></linearGradient>
+    <radialGradient id="light" gradientUnits="userSpaceOnUse" cx="598.8" cy="425.2" r="330.4"><stop offset="0" stop-color="#F6FFD2"/><stop offset="0.35" stop-color="#C8F03C"/><stop offset="0.75" stop-color="#35B27E"/><stop offset="1" stop-color="#0E5A52"/></radialGradient>
+    <radialGradient id="halo" gradientUnits="userSpaceOnUse" cx="769.4" cy="254.6" r="158.4"><stop offset="0" stop-color="#fff" stop-opacity=".45"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="232" fill="url(#bg)"/>
+  <circle cx="512" cy="512" r="236" fill="url(#light)"/>
+  <path d="M856.17,393.49 A364.00,364.00 0 1 1 630.51,167.83" fill="none" stroke="#C8F03C" stroke-width="66" stroke-linecap="round"/>
+  <circle cx="769.4" cy="254.6" r="158.4" fill="url(#halo)"/>
+  <circle cx="769.4" cy="254.6" r="66" fill="#fff"/>
+</svg>

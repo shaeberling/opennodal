@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		B1000001000000000000001 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000002000000000000001 /* main.swift */; };
 		B1000001000000000000002 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000002000000000000002 /* AppDelegate.swift */; };
+		B1000001000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B1000002000000000000007 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -16,6 +17,7 @@
 		B1000002000000000000002 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		B1000002000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B1000002000000000000006 /* OpenNodal.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenNodal.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		B1000002000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -43,6 +45,7 @@
 				B1000002000000000000001 /* main.swift */,
 				B1000002000000000000002 /* AppDelegate.swift */,
 				B1000002000000000000005 /* Info.plist */,
+				B1000002000000000000007 /* Assets.xcassets */,
 			);
 			path = OpenNodal;
 			sourceTree = "<group>";
@@ -66,6 +69,7 @@
 				B1000007000000000000001 /* Build the shared framework */,
 				B1000008000000000000001 /* Sources */,
 				B1000003000000000000001 /* Frameworks */,
+				B1000009000000000000001 /* Resources */,
 				B1000007000000000000003 /* Copy the simulated-camera scene */,
 			);
 			buildRules = (
@@ -109,6 +113,17 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B1000009000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B1000001000000000000003 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXShellScriptBuildPhase section */
 		B1000007000000000000001 /* Build the shared framework */ = {
@@ -232,6 +247,7 @@
 					"$(inherited)",
 					"$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
 				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "$(TARGET_TEMP_DIR)/Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -259,6 +275,7 @@
 					"$(inherited)",
 					"$(SRCROOT)/../shared/build/xcode-frameworks/$(CONFIGURATION)/$(SDK_NAME)",
 				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = "$(TARGET_TEMP_DIR)/Info.plist";
 				LD_RUNPATH_SEARCH_PATHS = (

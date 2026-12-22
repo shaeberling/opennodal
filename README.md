@@ -1,3 +1,5 @@
+<img src="docs/logo.svg" width="112" alt="The OpenNodal logo: a sphere in an open ring, lit by a dot of light on the ring">
+
 # OpenNodal
 
 **Shoot a full 360° photo sphere with your phone, and stitch it right on the phone.**
