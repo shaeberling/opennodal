@@ -42,11 +42,13 @@ fun CaptureOverlay(
     targets: List<GuideTarget>,
     unfilled: List<GuideTarget>,
     k: Intrinsics,
+    /** The orientation the preview frame now on the screen was taken at (reads its time: call it while drawing). */
+    viewOrientation: () -> Quaternion?,
     modifier: Modifier,
 ) {
-    val q = ui.orientation ?: return
     val textMeasurer = rememberTextMeasurer()
     Canvas(modifier) {
+        val q = viewOrientation() ?: ui.orientation ?: return@Canvas
         val map = ViewMapping(size.width, size.height, k)
         drawPlacedFrames(ui, q, map)
         val unfilledSet = unfilled.map { it.index }.toSet()

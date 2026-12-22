@@ -37,7 +37,11 @@ files, the gallery, keeping a long job alive).
    15 fps; `log.txt` records the preview's real rate and latency.
 2. Orientation comes from `PoseFilter` on Android (a Kalman filter over tilt, gyro bias and velocity
    from the calibrated gyro + accelerometer, never the platform's game rotation vector; it tells a
-   push from a tilt by a hand-held phone going nowhere) and CoreMotion on iOS. Every sample (≈200 Hz) goes into
+   push from a tilt by a hand-held phone going nowhere) and CoreMotion on iOS. The overlay is not
+   drawn with the newest orientation but with the one the preview frame on the screen was exposed at
+   (`CameraController.previewTimeNs`): a frame is 50-100 ms old when it shows, several degrees in a
+   fast pan. On Android `SyncedPreview` hands the app each frame with its timestamp, so the two match
+   exactly; iOS's preview layer does not say which frame it shows, so there it can be a frame off. Every sample (≈200 Hz) goes into
    `OrientationBuffer` and through `AutoShutter`: a hold starts when the optical axis is within 2°
    of the nearest unfilled target, the angular rate is under the limit and the phone is within ±5°
    of portrait roll (no roll check within 10° of the poles); it keeps running while the axis stays

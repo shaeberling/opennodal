@@ -90,6 +90,13 @@ interface CameraController {
     suspend fun lockForSession(adaptiveExposure: Boolean)
     /** Back to continuous focus, exposure and white balance (the first frame was undone). */
     suspend fun unlockForSession() {}
+    /**
+     * The middle of the exposure of the preview frame now on the screen, on the
+     * [Platform.nowNs] clock; null when the preview shows the present (or the
+     * platform cannot tell). Compose state, set together with the frame: what is
+     * drawn over the preview must use the orientation of this time, not the newest.
+     */
+    val previewTimeNs: Long? get() = null
     /** One line on how the preview runs (frame rate, latency), for the session log; null if unknown. */
     fun diagnostics(): String? = null
     /** Takes one frame and writes it to [path] as JPEG. */

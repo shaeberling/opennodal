@@ -10,6 +10,7 @@ import android.hardware.camera2.TotalCaptureResult
 import android.os.Build
 import android.util.Size
 import android.view.Surface
+import androidx.annotation.RequiresApi
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.Camera2Interop
@@ -28,10 +29,17 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
@@ -46,11 +54,12 @@ import java.io.File
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
  * The back wide camera through CameraX, with Camera2 interop for what CameraX
- * does not expose: AE/AWB locks, stabilisation off, and the capture results
+ * does not expose: AE/AWB locks, video and optical stabilisation off, and the capture results
  * (sensor timestamp, exposure time, ISO) every frame is tagged with.
  *
  * Preview and still capture both use 4:3, so the viewfinder shows the same field
@@ -125,7 +134,9 @@ class AndroidCameraController(private val context: Context) : CameraController {
             if (lat in 1..1_000_000_000L) latencyNs = if (latencyNs == 0.0) lat.toDouble() else latencyNs * 0.95 + lat * 0.05
             fpsRange = result.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)?.toString()
             lastExposureNs = meta.exposureNs
+            lastSkewNs = meta.skewNs
             lastIso = meta.iso
+            ois = result.get(CaptureResult.LENS_OPTICAL_STABILIZATION_MODE)
         }
     }
 
@@ -135,17 +146,60 @@ class AndroidCameraController(private val context: Context) : CameraController {
     @Volatile private var fpsRange: String? = null
     @Volatile private var lastExposureNs: Long? = null
     @Volatile private var lastIso: Int? = null
+    @Volatile private var ois: Int? = null
     @Volatile private var bound: String = "not bound"
 
     override fun diagnostics(): String? {
         if (intervalNs <= 0.0) return null
-        return "preview %.1f fps (AE range %s), sensor to result %.0f ms, exposure %.1f ms ISO %s; %s; %s".format(
-            1e9 / intervalNs, fpsRange, latencyNs / 1e6, (lastExposureNs ?: 0L) / 1e6, lastIso, bound, dynamicRange,
+        return "preview %.1f fps (AE range %s), sensor to result %.0f ms, exposure %.1f ms ISO %s, optical stabilisation %s; %s; %s; %s".format(
+            1e9 / intervalNs, fpsRange, latencyNs / 1e6, (lastExposureNs ?: 0L) / 1e6, lastIso, when (ois) { 0 -> "off"; 1 -> "ON"; else -> "unknown" }, bound,
+            if (Build.VERSION.SDK_INT >= 29) synced?.diagnostics() else null, dynamicRange,
         )
     }
 
+    private var synced by mutableStateOf<SyncedPreview?>(null)
+    @Volatile private var lastSkewNs: Long? = null
+
+    /** The frame's middle row, mid-exposure: rows expose one after the other over the readout. */
+    override val previewTimeNs: Long?
+        get() = synced?.frame?.let { it.sensorNs + ((lastExposureNs ?: 0L) + (lastSkewNs ?: 0L)) / 2 }
+
     @Composable
     override fun Preview(modifier: Modifier) {
+        if (Build.VERSION.SDK_INT >= 29) SyncedPreviewContent(modifier) else PreviewViewContent(modifier)
+    }
+
+    @RequiresApi(29)
+    @Composable
+    private fun SyncedPreviewContent(modifier: Modifier) {
+        val owner = LocalLifecycleOwner.current
+        DisposableEffect(owner) {
+            val s = SyncedPreview { Platform.log("Camera", "$it; ${diagnostics()}") }
+            synced = s
+            bind(s, owner)
+            onDispose {
+                provider?.unbindAll()
+                synced = null
+                s.close()
+            }
+        }
+        Canvas(modifier) {
+            val f = synced?.frame ?: return@Canvas
+            // Fitted like ViewMapping, which the overlay is drawn with.
+            val scale = minOf(size.width / f.bitmap.width, size.height / f.bitmap.height)
+            val w = (f.bitmap.width * scale).roundToInt()
+            val h = (f.bitmap.height * scale).roundToInt()
+            drawImage(
+                f.bitmap.asImageBitmap(),
+                dstOffset = IntOffset(((size.width - w) / 2).roundToInt(), ((size.height - h) / 2).roundToInt()),
+                dstSize = IntSize(w, h),
+            )
+        }
+    }
+
+    /** Before Android 10 a hardware buffer cannot be drawn as a bitmap: the stock view, not in step with the overlay. */
+    @Composable
+    private fun PreviewViewContent(modifier: Modifier) {
         val owner = LocalLifecycleOwner.current
         val view = remember {
             PreviewView(context).apply {
@@ -155,13 +209,13 @@ class AndroidCameraController(private val context: Context) : CameraController {
         }
         AndroidView(factory = { view }, modifier = modifier)
         DisposableEffect(owner) {
-            bind(view, owner)
+            bind(view.surfaceProvider, owner)
             onDispose { provider?.unbindAll() }
         }
     }
 
     @SuppressLint("RestrictedApi")
-    private fun bind(view: PreviewView, owner: LifecycleOwner) {
+    private fun bind(view: Preview.SurfaceProvider, owner: LifecycleOwner) {
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             val p = try {
@@ -199,7 +253,14 @@ class AndroidCameraController(private val context: Context) : CameraController {
         }, ContextCompat.getMainExecutor(context))
     }
 
-    private fun bindWith(p: ProcessCameraProvider, owner: LifecycleOwner, selector: CameraSelector, view: PreviewView, fps: Int?, zsl: Boolean): Boolean {
+    /*
+     * Optical stabilisation is off, for the preview and the stills: it moves the lens against small
+     * shakes, so the picture stays while the phone (and its gyro) really turns. Measured on a Pixel,
+     * at 3-6 Hz the targets then moved 3-5 times as far as the scene under them, and every still is
+     * shifted by an amount nothing reports (the phone offers no OIS data). The auto-shutter already
+     * waits until the phone is still enough for the exposure without it.
+     */
+    private fun bindWith(p: ProcessCameraProvider, owner: LifecycleOwner, selector: CameraSelector, view: Preview.SurfaceProvider, fps: Int?, zsl: Boolean): Boolean {
         val aspect = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build())
@@ -207,9 +268,10 @@ class AndroidCameraController(private val context: Context) : CameraController {
         if (fps != null) previewBuilder.setTargetFrameRate(android.util.Range(fps, fps))
         Camera2Interop.Extender(previewBuilder)
             .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
+            .setCaptureRequestOption(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
             .setSessionCaptureCallback(captureCallback)
         val preview = previewBuilder.build()
-        preview.surfaceProvider = view.surfaceProvider
+        preview.surfaceProvider = view
         val captureBuilder = ImageCapture.Builder()
             .setResolutionSelector(
                 ResolutionSelector.Builder()
@@ -220,7 +282,9 @@ class AndroidCameraController(private val context: Context) : CameraController {
             .setTargetRotation(Surface.ROTATION_0)
             .setJpegQuality(95)
             .setCaptureMode(if (zsl) ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
-        Camera2Interop.Extender(captureBuilder).setSessionCaptureCallback(captureCallback)
+        Camera2Interop.Extender(captureBuilder)
+            .setCaptureRequestOption(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
+            .setSessionCaptureCallback(captureCallback)
         val ic = captureBuilder.build()
         return try {
             p.unbindAll()

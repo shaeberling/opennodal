@@ -95,8 +95,17 @@ the 8192-wide stitch, the viewer, and a save to the gallery.
   turns back.
 - **Homographies keep w positive.** The renderer clips w < 0. `homographyMatrix` scales by a
   positive number only; dividing by h22 (negative for the up cube face) made a whole face vanish.
-- **The camera preview is a SurfaceView** (`PreviewView` PERFORMANCE mode). The TextureView
-  (COMPATIBLE) preview stayed black on the emulator even though stills were fine.
+- **The Android preview is drawn by the app** (`SyncedPreview`), each frame with its sensor timestamp,
+  and the overlay uses the orientation of that time. `PreviewView` does not say which frame is on
+  the screen; with the newest orientation the targets ran 40-70 ms ahead of the picture, up to 5° in
+  a fast pan. Before Android 10 it falls back to `PreviewView` in PERFORMANCE mode (a SurfaceView;
+  COMPATIBLE stayed black on the emulator).
+- **Optical stabilisation must be off** (`LENS_OPTICAL_STABILIZATION_MODE`, preview and stills), not
+  only video stabilisation: it holds the picture still through small shakes, so targets drawn from
+  the (correct) gyro seem to overshoot, 3-5 times too far at 3-6 Hz. No filter can fix that.
+- **Motion on the emulator:** `adb emu automation play
+  ~/Library/Android/sdk/emulator/resources/macros/Track_vertical_plane` moves its gyro and virtual
+  camera together (start the app with `--ez simulated false`); `Reset_position` puts it back.
 - **Foreground service type.** targetSdk 36 refuses a typeless foreground service; `StitchService`
   starts as `mediaProcessing` (API 35+) or `dataSync`, both declared in the manifest.
 - **"iPhone Duo" has two displays.** `simctl io screenshot` without `--display=1` saves black.

@@ -248,6 +248,9 @@ class CaptureSession(
         return targets.filter { it.index in activeTargets && it.index !in f }
     }
 
+    /** The guidance's orientation (yaw drift taken out) at [tNs], a moment of the last two seconds; else null. */
+    fun orientationAt(tNs: Long): Quaternion? = corrected.at(tNs)
+
     private fun onSample(s: OrientationSample) {
         buffer.add(s)
         val qc = drift.correct(s.tNs, s.q)

@@ -218,7 +218,13 @@ private fun CaptureContent(
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         camera.Preview(Modifier.fillMaxSize())
         val k = spec?.intrinsics
-        if (k != null) CaptureOverlay(ui, session.targets, session.unfilled(), k, Modifier.fillMaxSize())
+        if (k != null) {
+            CaptureOverlay(
+                ui, session.targets, session.unfilled(), k,
+                viewOrientation = { camera.previewTimeNs?.let { session.orientationAt(it) } },
+                Modifier.fillMaxSize(),
+            )
+        }
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = flash.value }.background(Color.White))
 
         // Top: close, and what the camera is locked to.

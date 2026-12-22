@@ -1,6 +1,9 @@
 package com.saschah.opennodal.platform
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.UIKitView
 import com.saschah.opennodal.math.Intrinsics
@@ -93,6 +96,7 @@ import platform.darwin.DISPATCH_QUEUE_PRIORITY_DEFAULT
 import platform.darwin.NSObject
 import platform.darwin.dispatch_async
 import platform.darwin.dispatch_get_global_queue
+import platform.darwin.dispatch_get_main_queue
 import platform.darwin.dispatch_queue_create
 import kotlin.concurrent.Volatile
 import kotlin.coroutines.resume
@@ -147,6 +151,8 @@ class IosCameraController : CameraController {
     @Volatile private var intervalNs = 0.0
     @Volatile private var latencyNs = 0.0
     @Volatile private var lastPtsNs = 0L
+    private var shownNs by mutableStateOf<Long?>(null)
+    override val previewTimeNs: Long? get() = shownNs
     @Volatile private var bufferDims = ""
     @Volatile private var matrixDelivered = false
 
@@ -161,6 +167,10 @@ class IosCameraController : CameraController {
                 latencyNs = if (latencyNs == 0.0) (now - pts).toDouble() else latencyNs * 0.95 + (now - pts) * 0.05
             }
             lastPtsNs = pts
+            // The preview layer shows the same frames, about when they arrive here. It does not say
+            // which one is showing, so this can be a frame off; the newest orientation is several.
+            val mid = pts + ((device?.let { CMTimeGetSeconds(it.exposureDuration) } ?: 0.0) * 1e9 / 2).toLong()
+            dispatch_async(dispatch_get_main_queue()) { shownNs = mid }
             val image = CMSampleBufferGetImageBuffer(buf) ?: return
             val bw = CVPixelBufferGetWidth(image).toInt()
             val bh = CVPixelBufferGetHeight(image).toInt()
