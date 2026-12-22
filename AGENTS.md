@@ -106,7 +106,7 @@ the 8192-wide stitch, the viewer, and a save to the gallery.
 - **Android's GAME_ROTATION_VECTOR is not used, on purpose.** On Pixels it is AOSP's software fusion:
   it integrates the uncalibrated gyro without estimating the bias (yaw drifts at the raw bias), and
   whenever anything has the magnetometer on, compass readings leak into it, so its yaw slides 30–46°
-  in the first seconds on a still phone. `GyroFusion` integrates the calibrated `TYPE_GYROSCOPE`
+  in the first seconds on a still phone. `PoseFilter` integrates the calibrated `TYPE_GYROSCOPE`
   (0.01° in 111 s on the same phone) and levels with the accelerometer. `sensors.csv` logs both.
 - **Static camera intrinsics are not the frames'.** `LENS_INTRINSIC_CALIBRATION` from the
   characteristics was 2–14 % short of the per-frame capture-result value, which follows focus; a

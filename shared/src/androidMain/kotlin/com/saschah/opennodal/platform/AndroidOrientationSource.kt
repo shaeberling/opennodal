@@ -7,15 +7,15 @@ import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Handler
 import android.os.HandlerThread
-import com.saschah.opennodal.capture.GyroFusion
 import com.saschah.opennodal.capture.OrientationSample
+import com.saschah.opennodal.capture.PoseFilter
 import com.saschah.opennodal.math.Quaternion
 import com.saschah.opennodal.math.Vec3
 import kotlin.math.atan2
 
 /**
- * Orientation from our own fusion of the calibrated gyroscope and the
- * accelerometer ([GyroFusion]), not GAME_ROTATION_VECTOR: on Pixels that is
+ * Orientation from our own Kalman filter over the calibrated gyroscope and the
+ * accelerometer ([PoseFilter]), not GAME_ROTATION_VECTOR: on Pixels that is
  * AOSP's software fusion, whose yaw drifts at the raw gyro bias, or, as soon
  * as anything has the magnetometer on, slides towards the compass for seconds
  * after it starts (measured: 46 deg on a phone lying still).
@@ -40,7 +40,7 @@ class AndroidOrientationSource(context: Context) : OrientationSource, SensorEven
     private var log: java.io.BufferedWriter? = null
     private var thread: HandlerThread? = null
     private var listener: ((OrientationSample) -> Unit)? = null
-    private val fusion = GyroFusion()
+    private val fusion = PoseFilter()
     private var lastFused: Quaternion? = null
     private var lastFusedLogNs = 0L
     private var headings = ArrayList<Double>()
@@ -128,7 +128,7 @@ class AndroidOrientationSource(context: Context) : OrientationSource, SensorEven
             }
             Sensor.TYPE_ACCELEROMETER -> {
                 val v = event.values
-                fusion.onAccel(event.timestamp, v[0].toDouble(), v[1].toDouble(), v[2].toDouble())
+                fusion.onAccel(v[0].toDouble(), v[1].toDouble(), v[2].toDouble())
             }
             Sensor.TYPE_ROTATION_VECTOR -> {
                 val g = lastFused ?: return

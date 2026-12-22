@@ -51,7 +51,7 @@ portrait**: the top of the image is the top of the phone (device +Y). `camera.im
 
 | Frame | Axes | Notes |
 | --- | --- | --- |
-| World | X, Y horizontal, Z up; right-handed | yaw is arbitrary: Android our own gyro + accelerometer fusion (`GyroFusion`, yaw 0 where the camera pointed at start), iOS `.xArbitraryCorrectedZVertical`; gravity is −Z |
+| World | X, Y horizontal, Z up; right-handed | yaw is arbitrary: Android our own gyro + accelerometer fusion (`PoseFilter`, yaw 0 where the camera pointed at start), iOS `.xArbitraryCorrectedZVertical`; gravity is −Z |
 | Device | X right, Y up (top of phone), Z out of the screen | the Android and iOS sensor convention, natural portrait |
 | Camera | x right, y down, z forward (OpenCV) | back camera: camera = device (X, −Y, −Z) |
 

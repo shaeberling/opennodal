@@ -10,6 +10,7 @@ files, the gallery, keeping a long job alive).
 | Where | What |
 | --- | --- |
 | `shared/.../math/Geometry.kt` | vectors, quaternions, the frame conventions of SESSION-FORMAT.md, mirroring `core/src/geometry.h` |
+| `shared/.../capture/PoseFilter.kt` | gyro + accelerometer Kalman filter (Android) |
 | `shared/.../capture/OrientationBuffer.kt` | the last ~10 s of orientation; SLERP by sensor timestamp |
 | `shared/.../capture/Guidance.kt` | target projection onto the viewfinder, the auto-shutter state machine |
 | `shared/.../capture/CaptureSession.kt` | one capture: guidance loop, shutter, writing frames + session.json, retakes, manual shutter |
@@ -34,8 +35,9 @@ files, the gallery, keeping a long job alive).
    Android preview is bound at a fixed 60 fps where the phone allows it beside the full-size still
    stream (else 30 fps), so the image keeps up with the guide dots and a dim room cannot drop it to
    15 fps; `log.txt` records the preview's real rate and latency.
-2. Orientation comes from `GyroFusion` on Android (calibrated gyro + accelerometer, never the
-   platform's game rotation vector) and CoreMotion on iOS. Every sample (≈200 Hz) goes into
+2. Orientation comes from `PoseFilter` on Android (a Kalman filter over tilt, gyro bias and velocity
+   from the calibrated gyro + accelerometer, never the platform's game rotation vector; it tells a
+   push from a tilt by a hand-held phone going nowhere) and CoreMotion on iOS. Every sample (≈200 Hz) goes into
    `OrientationBuffer` and through `AutoShutter`: a hold starts when the optical axis is within 2°
    of the nearest unfilled target, the angular rate is under the limit and the phone is within ±5°
    of portrait roll (no roll check within 10° of the poles); it keeps running while the axis stays
