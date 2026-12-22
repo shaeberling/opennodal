@@ -1,8 +1,33 @@
-<img src="docs/logo.svg" width="112" alt="The OpenNodal logo: a sphere in an open ring, lit by a dot of light on the ring">
+<div align="center">
+
+<img src="docs/logo.svg" width="128" alt="The OpenNodal logo: a sphere in an open ring, lit by a dot of light on the ring">
 
 # OpenNodal
 
 **Shoot a full 360° photo sphere with your phone, and stitch it right on the phone.**
+
+[![Android](https://img.shields.io/badge/Android-supported-3DDC84?logo=android&logoColor=white)](#install)
+[![iOS](https://img.shields.io/badge/iOS-supported-000000?logo=apple&logoColor=white)](#install)
+[![CI](https://github.com/shaeberling/opennodal/actions/workflows/ci.yml/badge.svg)](https://github.com/shaeberling/opennodal/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/shaeberling/opennodal?include_prereleases)](https://github.com/shaeberling/opennodal/releases)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+<table>
+  <tr>
+    <td width="25%"><img src="docs/screenshots/capture.webp" alt="The capture screen: skyscrapers in the viewfinder, a crosshair, the next target beside it, and a map of the 30 shots with 13 taken"></td>
+    <td width="25%"><img src="docs/screenshots/viewer.webp" alt="The viewer: looking around inside a finished sphere of a waterfront with skyscrapers"></td>
+    <td width="25%"><img src="docs/screenshots/gallery.webp" alt="The gallery with flat panoramas: a city square, a studio, a meadow"></td>
+    <td width="25%"><img src="docs/screenshots/planets.webp" alt="The same gallery with every sphere as a little planet"></td>
+  </tr>
+  <tr>
+    <td align="center"><b>Capture</b><br>Aim at the targets; the photos take themselves</td>
+    <td align="center"><b>Look around</b><br>Inside the finished sphere</td>
+    <td align="center"><b>Panoramas</b><br>Your spheres, laid out flat</td>
+    <td align="center"><b>Little planets</b><br>One tap curls them up</td>
+  </tr>
+</table>
+
+</div>
 
 **Runs on Android and iOS.** One app, written once in Kotlin and Compose Multiplatform over a shared
 C++ stitching core, tested on a Pixel 11 Pro XL and an iPhone 16e.
@@ -16,11 +41,9 @@ The name comes from the *nodal point*: the centre of the lens. A sphere stitches
 phone turns around its lens rather than around you, and the app is built around helping you do
 exactly that.
 
-![Android](https://img.shields.io/badge/Android-supported-3DDC84?logo=android&logoColor=white)
-![iOS](https://img.shields.io/badge/iOS-supported-000000?logo=apple&logoColor=white)
-[![CI](https://github.com/shaeberling/opennodal/actions/workflows/ci.yml/badge.svg)](https://github.com/shaeberling/opennodal/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/shaeberling/opennodal?include_prereleases)](https://github.com/shaeberling/opennodal/releases)
-[![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+<sub>The screenshots show the app's simulated camera inside [Poly Haven](https://polyhaven.com) panoramas
+(CC0): Canary Wharf, Brown Photostudio 02, Lilienstein, Fireplace and Kloofendal 48d Partly Cloudy. Each
+sphere was captured and stitched by the app.</sub>
 
 ## How it works
 
