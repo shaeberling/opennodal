@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -85,11 +86,12 @@ fun FramesScreen(graph: AppGraph, nav: Navigator, sessionId: String) {
     val frames = info.session.frames
     var open by remember { mutableStateOf<Int?>(null) }
 
-    Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
+    Column(Modifier.fillMaxSize().background(on.background).safeDrawingPadding().padding(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { nav.back() }) { Text("Back") }
+            GlassIconButton(Glyph.Back, "Back") { nav.back() }
+            androidx.compose.foundation.layout.Spacer(Modifier.width(14.dp))
             Column(Modifier.weight(1f)) {
-                Text("${frames.size} photos", style = MaterialTheme.typography.titleMedium)
+                Text("${frames.size} photos", style = Type.title.copy(fontSize = Type.button.fontSize * 1.4f), color = on.text)
                 val missing = remember(sessionId) { frames.count { !(info.dir / it.file).exists() } }
                 val notes = listOfNotNull(
                     flags.size.takeIf { it > 0 }?.let { "$it look misaligned in the last stitch" },
@@ -124,9 +126,9 @@ private fun Thumb(info: SessionInfo, frame: SessionFrame, label: String, flagged
     val img by produceState<ImageBitmap?>(null, path) {
         if (present) value = withContext(Dispatchers.Default) { decodeImageFile(path.toString(), 256) }
     }
-    val shape = RoundedCornerShape(4.dp)
+    val shape = RoundedCornerShape(12.dp)
     Box(
-        Modifier.aspectRatio(0.75f).clip(shape).background(Color(0xFF222831))
+        Modifier.aspectRatio(0.75f).clip(shape).background(on.chip)
             .then(if (flagged) Modifier.border(2.dp, FLAG, shape) else Modifier)
             .clickable(onClick = onClick)
     ) {

@@ -22,6 +22,8 @@ data class Settings(
     @SerialName("onboarding_seen") val onboardingSeen: Boolean = false,
     /** The full stitch takes more care with parallax (os_stitch_options.high_quality); slower. */
     @SerialName("high_quality") val highQuality: Boolean = false,
+    /** The gallery shows spheres as little planets instead of flat panoramas. */
+    @SerialName("gallery_planets") val galleryPlanets: Boolean = false,
 )
 
 /** Settings in a small JSON file beside the sessions. */

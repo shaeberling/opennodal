@@ -54,7 +54,7 @@ object StitchJobs {
     val flow: StateFlow<StitchJobState?> = state
     private var job: Job? = null
     private var cancelRequested = false
-    /** The stitch-screen visit that last asked for a stitch (Screen.Stitch.visit). */
+    /** The viewer visit that last asked for a stitch (Screen.Viewer.stitchVisit). */
     private var lastVisit: Long? = null
 
     /**

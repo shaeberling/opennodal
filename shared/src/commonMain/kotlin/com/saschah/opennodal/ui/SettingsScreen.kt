@@ -1,94 +1,118 @@
 package com.saschah.opennodal.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.saschah.opennodal.APP_VERSION
 import com.saschah.opennodal.platform.Platform
 
 @Composable
 fun SettingsScreen(graph: AppGraph, nav: Navigator) {
+    val c = on
     val s by graph.settings.settings.collectAsState()
     // 16K needs roughly 4x the memory of 8K; only offer it where that is comfortable.
-    val canDo16k = Platform.totalMemoryBytes() >= 7L * 1024 * 1024 * 1024
+    val canDo16k = remember { Platform.totalMemoryBytes() >= 7L * 1024 * 1024 * 1024 }
     Column(
-        Modifier.fillMaxSize().safeDrawingPadding().padding(20.dp).verticalScroll(rememberScrollState()),
+        Modifier.fillMaxSize().background(c.background).safeDrawingPadding()
+            .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            TextButton(onClick = { nav.back() }) { Text("Back") }
-            Text("Settings", style = MaterialTheme.typography.headlineSmall)
+            GlassIconButton(Glyph.Back, "Back") { nav.back() }
+            Spacer(Modifier.width(14.dp))
+            Text("Settings", style = Type.title, color = c.text)
         }
-        SettingRow(
-            "Unlock exposure",
-            "Off (recommended): exposure, white balance and focus are locked at the first shot, so brightness and colour " +
-                "do not shift across the sphere; undoing the first shot unlocks them again. On: exposure follows each shot. " +
-                "That can keep more of a high-contrast room, but makes stitching and evening out brightness harder. " +
-                "White balance and focus stay locked either way.",
-        ) {
-            Switch(s.adaptiveExposure, onCheckedChange = { v -> graph.settings.update { it.copy(adaptiveExposure = v) } })
-        }
-        SettingRow("Output resolution", if (canDo16k) "16K needs a phone with 8 GB of memory or more." else "This device has too little memory for 16K.") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(s.outputWidth == 8192, onClick = { graph.settings.update { it.copy(outputWidth = 8192) } }, label = { Text("8K") })
-                FilterChip(s.outputWidth == 16384, enabled = canDo16k,
-                    onClick = { graph.settings.update { it.copy(outputWidth = 16384) } }, label = { Text("16K") })
+        Group("Capture") {
+            Setting(
+                "Exposure",
+                "Lock (recommended): exposure, white balance and focus are set at the first shot, so brightness and " +
+                    "colour do not shift across the sphere. Auto lets exposure follow each shot: more of a high-contrast " +
+                    "room, harder to even out.",
+            ) {
+                Segmented(listOf(false, true), s.adaptiveExposure, { if (it) "AUTO" else "LOCK" }, Modifier.width(segmentedWidth(2, 56.dp))) { v ->
+                    graph.settings.update { it.copy(adaptiveExposure = v) }
+                }
             }
-        }
-        SettingRow(
-            "High quality stitching",
-            "Takes more care where the phone moved between shots (near things shifted against far ones): repeating " +
-                "patterns are matched to the right repeat, each photo's correction is spread across the whole photo " +
-                "instead of bent in at the seam, and what is left is corrected in a second pass. Straight edges stay " +
-                "straighter. The full-resolution stitch takes longer; the preview is unchanged.",
-        ) {
-            Switch(s.highQuality, onCheckedChange = { v -> graph.settings.update { it.copy(highQuality = v) } })
-        }
-        val auto = s.simulatedCamera == null
-        val effective = s.simulatedCamera ?: Platform.isVirtualDevice
-        SettingRow("Simulated camera", "Captures inside a bundled panorama instead of using the camera — for emulators and trying the app." +
-            if (auto) " (automatic: ${if (effective) "on" else "off"} on this device)" else "") {
-            Switch(effective, onCheckedChange = { v -> graph.settings.update { it.copy(simulatedCamera = v) } })
-        }
-        SettingRow("Overlap", "How much neighbouring shots overlap. More overlap means more shots and safer stitching.") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (o in listOf(0.25, 0.3, 0.4)) {
-                    FilterChip(kotlin.math.abs(s.overlap - o) < 1e-6, onClick = { graph.settings.update { it.copy(overlap = o) } },
-                        label = { Text("${(o * 100).toInt()} %") })
+            Setting("Overlap", "How much neighbouring shots overlap. More means more shots and safer stitching.") {
+                Segmented(listOf(0.25, 0.3, 0.4), s.overlap, { "${(it * 100).toInt()}%" }, Modifier.width(segmentedWidth(3, 48.dp))) { v ->
+                    graph.settings.update { it.copy(overlap = v) }
+                }
+            }
+            Setting("Shots straight down", "Skip them for a partial sphere, or on a tripod.") {
+                Segmented(listOf(0, 1, 2), s.nadirShots, { "$it" }, Modifier.width(segmentedWidth(3, 40.dp))) { v ->
+                    graph.settings.update { it.copy(nadirShots = v) }
                 }
             }
         }
-        SettingRow("Nadir shots", "Shots straight down. Skip them for a partial sphere.") {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (n in 0..2) FilterChip(s.nadirShots == n, onClick = { graph.settings.update { it.copy(nadirShots = n) } }, label = { Text("$n") })
+        Group("Stitching") {
+            Setting("Size", if (canDo16k) "16K needs a phone with 8 GB of memory or more." else "This phone has too little memory for 16K.") {
+                Segmented(listOf(8192, 16384), s.outputWidth, { if (it == 8192) "8K" else "16K" }, Modifier.width(segmentedWidth(2)),
+                    optionEnabled = { it == 8192 || canDo16k }) { v -> graph.settings.update { it.copy(outputWidth = v) } }
+            }
+            Setting(
+                "Quality",
+                "High takes more care where the phone moved between shots: repeating patterns matched to the right " +
+                    "repeat, corrections spread across each photo, straight edges straighter. The full stitch takes longer.",
+            ) {
+                Segmented(listOf(false, true), s.highQuality, { if (it) "HIGH" else "STD" }, Modifier.width(segmentedWidth(2, 56.dp))) { v ->
+                    graph.settings.update { it.copy(highQuality = v) }
+                }
             }
         }
+        Group("Trying the app") {
+            val auto = s.simulatedCamera == null
+            val effective = s.simulatedCamera ?: Platform.isVirtualDevice
+            Setting(
+                "Simulated camera",
+                "Captures inside a bundled panorama instead of using the camera: for emulators and trying the app." +
+                    if (auto) " Automatic: ${if (effective) "on" else "off"} on this device." else "",
+            ) {
+                Segmented(listOf(false, true), effective, { if (it) "ON" else "OFF" }, Modifier.width(segmentedWidth(2, 52.dp))) { v ->
+                    graph.settings.update { it.copy(simulatedCamera = v) }
+                }
+            }
+        }
+        Text("OpenNodal $APP_VERSION", style = Type.label, color = c.muted, modifier = Modifier.padding(start = 6.dp, bottom = 12.dp))
     }
 }
 
 @Composable
-private fun SettingRow(title: String, detail: String, control: @Composable () -> Unit) {
+private fun Group(title: String, content: @Composable () -> Unit) {
+    val c = on
     Column(Modifier.fillMaxWidth()) {
+        Label(title, Modifier.padding(start = 6.dp, bottom = 8.dp))
+        Column(
+            Modifier.fillMaxWidth().glass(c, RoundedCornerShape(26.dp)).padding(horizontal = 16.dp, vertical = 6.dp),
+        ) { content() }
+    }
+}
+
+@Composable
+private fun Setting(title: String, detail: String, control: @Composable () -> Unit) {
+    val c = on
+    Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+            Text(title, style = Type.body, color = c.text, modifier = Modifier.weight(1f))
             control()
         }
-        Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
+        Text(detail, style = Type.bodySmall, color = c.muted)
     }
 }

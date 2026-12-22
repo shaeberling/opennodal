@@ -1,52 +1,74 @@
 package com.saschah.opennodal.ui
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.backhandler.BackHandler
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.text.TextMeasurer
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.saschah.opennodal.capture.CaptureSession
 import com.saschah.opennodal.capture.CaptureUiState
@@ -54,13 +76,9 @@ import com.saschah.opennodal.capture.GuideTarget
 import com.saschah.opennodal.capture.LockedCamera
 import com.saschah.opennodal.capture.ParallaxTip
 import com.saschah.opennodal.capture.SimulatedRig
-import com.saschah.opennodal.capture.ViewMapping
 import com.saschah.opennodal.math.Intrinsics
-import com.saschah.opennodal.math.Quaternion
-import com.saschah.opennodal.math.Vec3
 import com.saschah.opennodal.math.opticalAxis
 import com.saschah.opennodal.math.toDeg
-import com.saschah.opennodal.math.worldFromCamera
 import com.saschah.opennodal.math.yawPitchOf
 import com.saschah.opennodal.platform.CameraController
 import com.saschah.opennodal.platform.LaunchOptions
@@ -69,18 +87,16 @@ import com.saschah.opennodal.platform.Platform
 import com.saschah.opennodal.platform.createCameraController
 import com.saschah.opennodal.platform.createOrientationSource
 import com.saschah.opennodal.platform.rememberCameraPermission
+import com.saschah.opennodal.settings.Settings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.sin
+import kotlin.math.hypot
 
 @Composable
-fun CaptureScreen(graph: AppGraph, nav: Navigator, screen: Screen.Capture, launch: LaunchOptions) {
+fun CaptureScreen(graph: AppGraph, nav: Navigator, launch: LaunchOptions) {
     val settings by graph.settings.settings.collectAsState()
     val simulated = launch.simulated ?: settings.simulatedCamera ?: Platform.isVirtualDevice
     if (simulated) {
@@ -89,179 +105,492 @@ fun CaptureScreen(graph: AppGraph, nav: Navigator, screen: Screen.Capture, launc
                 yawDriftRadPerS = launch.simDriftDegPerS * com.saschah.opennodal.math.DEG
             }
         }
-        CaptureContent(graph, nav, screen, launch, rig, rig, rig)
+        CaptureContent(graph, nav, launch, rig, rig, rig)
     } else {
         val permission = rememberCameraPermission()
         if (!permission.granted) {
             LaunchedEffect(Unit) { permission.request() }
-            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.Center) {
-                Text("OpenNodal needs the camera to capture a sphere.")
-                Spacer(Modifier.height(12.dp))
-                Button(onClick = { permission.request() }) { Text("Allow camera") }
-                TextButton(onClick = { nav.back() }) { Text("Back") }
-            }
+            Blocked(
+                "OpenNodal needs the camera to capture a sphere.",
+                action = "Allow camera" to { permission.request() },
+                onBack = { nav.back() },
+            )
             return
         }
         val camera = remember { createCameraController() }
         val orientation = remember { createOrientationSource() }
-        CaptureContent(graph, nav, screen, launch, camera, orientation, null)
+        CaptureContent(graph, nav, launch, camera, orientation, null)
     }
 }
 
+/** What a session's plan is made from: change any before the first shot and the plan is made again. */
+private data class PlanKey(val overlap: Double, val zenith: Int, val nadir: Int, val adaptive: Boolean)
+
+private fun Settings.planKey() = PlanKey(overlap, zenithShots, nadirShots, adaptiveExposure)
+
+@OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
 @Composable
 private fun CaptureContent(
     graph: AppGraph,
     nav: Navigator,
-    screen: Screen.Capture,
     launch: LaunchOptions,
     camera: CameraController,
     orientation: OrientationSource,
     rig: SimulatedRig?,
 ) {
+    val c = on
     val settings by graph.settings.settings.collectAsState()
-    val session = remember {
-        CaptureSession(
-            graph.core, graph.store, camera, orientation, settings,
-            screen.sessionId?.let { graph.store.load(it) }, screen.retakeTargets,
-        )
+    var sessionKey by remember { mutableStateOf(settings.planKey()) }
+    // Discarding asks the session's directory to go once the session has closed.
+    var discard by remember { mutableStateOf(false) }
+    val session = remember(sessionKey) {
+        CaptureSession(graph.core, graph.store, camera, orientation, settings, null, null)
     }
     val spec by camera.spec.collectAsState()
     val ui by session.ui.collectAsState()
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     var showOnboarding by remember { mutableStateOf(!settings.onboardingSeen && !launch.autopilot) }
+    var expanded by remember { mutableStateOf(false) }
+    var confirmClose by remember { mutableStateOf(false) }
+    val taken = ui.undoable
+    val canChangePlan = taken == 0 && !ui.capturing
 
+    // Before the first shot the plan follows the settings: a new session, the same camera.
+    LaunchedEffect(settings.planKey(), canChangePlan) {
+        if (canChangePlan && settings.planKey() != sessionKey) sessionKey = settings.planKey()
+    }
+    DisposableEffect(session) {
+        onDispose {
+            val id = session.info?.id
+            val empty = session.info?.session?.frames.isNullOrEmpty()
+            session.close()
+            // A sphere is never continued: one with no photos, or thrown away, goes.
+            if (id != null && (empty || discard)) graph.store.delete(id)
+        }
+    }
     DisposableEffect(Unit) {
         onDispose {
             rig?.stopAutopilot()
-            session.close()
             camera.release()
         }
     }
-    LaunchedEffect(spec) {
+    LaunchedEffect(spec, session) {
         val s = spec ?: return@LaunchedEffect
         withContext(Dispatchers.Default) { session.begin(s) }
         if (launch.autopilot && rig != null) {
             rig.startAutopilot({ session.unfilled() }, { session.ui.value.orientation }) {
                 scope.launch {
                     val id = session.info?.id ?: return@launch
-                    nav.replace(Screen.Stitch(id))
+                    nav.replace(Screen.Viewer(id, Screen.nextVisit()))
                 }
             }
         }
     }
+    // A shot: a tick, and the frame blinks white.
+    val flash = remember { Animatable(0f) }
     LaunchedEffect(session) {
-        session.captured.collect { haptics.performHapticFeedback(HapticFeedbackType.Confirm) }
-    }
-    if (!orientation.available) {
-        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(24.dp), verticalArrangement = Arrangement.Center) {
-            Text("This device has no rotation sensor, so it cannot guide a capture. Turn on the simulated camera in Settings to try the app.")
-            TextButton(onClick = { nav.back() }) { Text("Back") }
+        session.captured.collect {
+            haptics.performHapticFeedback(HapticFeedbackType.Confirm)
+            launch {
+                flash.snapTo(0.32f)
+                flash.animateTo(0f, tween(320, easing = FastOutSlowInEasing))
+            }
         }
+    }
+    fun done() {
+        rig?.stopAutopilot()
+        session.info?.id?.let { nav.replace(Screen.Viewer(it, Screen.nextVisit())) }
+    }
+    fun close() {
+        if (taken == 0) nav.back() else confirmClose = true
+    }
+    BackHandler { if (confirmClose) confirmClose = false else close() }
+
+    if (!orientation.available) {
+        Blocked(
+            "This device has no rotation sensor, so it cannot guide a capture. Turn on the simulated camera in Settings to try the app.",
+            onBack = { nav.back() },
+        )
         return
     }
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         camera.Preview(Modifier.fillMaxSize())
         val k = spec?.intrinsics
-        if (k != null) {
-            CaptureOverlay(ui, session.targets, session.unfilled(), k, Modifier.fillMaxSize())
+        if (k != null) CaptureOverlay(ui, session.targets, session.unfilled(), k, Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = flash.value }.background(Color.White))
+
+        // Top: close, and what the camera is locked to.
+        Row(
+            Modifier.fillMaxWidth().safeTop().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            GlassIconButton(Glyph.Close, "Close") { close() }
+            Spacer(Modifier.weight(1f))
+            if (camera.isSimulated) {
+                GlassChip { Text("SIM", style = Type.chip, color = c.accentInk) }
+                Spacer(Modifier.width(8.dp))
+            }
+            AnimatedVisibility(
+                ui.locked != null,
+                enter = fadeIn() + expandHorizontally(Motion.bouncy(), expandFrom = Alignment.End),
+                exit = fadeOut() + shrinkHorizontally(Motion.settled(), shrinkTowards = Alignment.End),
+            ) {
+                ui.locked?.let { LockedChip(it) }
+            }
         }
-        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
-            Row(verticalAlignment = Alignment.Top) {
-                Column {
-                    TextButton(onClick = { nav.back() }) { Text("Close", color = Color.White) }
-                    ui.locked?.let { LockedCameraBadge(it) }
-                }
-                Spacer(Modifier.weight(1f))
-                val total = session.totalTargets
-                val done = ui.filled.size
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("$done / $total", color = Color.White, style = MaterialTheme.typography.titleLarge)
-                    if (camera.isSimulated) Text("simulated camera", color = Color(0xFFFFC66D), style = MaterialTheme.typography.labelSmall)
-                    MiniMap(ui, session.targets, Modifier.padding(top = 6.dp).width(140.dp).height(70.dp))
+
+        Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+            Spacer(Modifier.height(64.dp))
+            AnimatedVisibility(
+                ui.parallaxTip != null,
+                enter = slideInVertically(Motion.bouncy()) { -it } + fadeIn(),
+                exit = slideOutVertically(Motion.settled()) { -it } + fadeOut(),
+            ) {
+                ui.parallaxTip?.let { tip ->
+                    ParallaxTipCard(tip, session.canRetake(tip), onRetake = { session.retake(tip) }, onDismiss = { session.dismissTip(tip) })
                 }
             }
             Spacer(Modifier.weight(1f))
-            ui.parallaxTip?.let { tip ->
-                ParallaxTipCard(tip, session.canRetake(tip), onRetake = { session.retake(tip) }, onDismiss = { session.dismissTip(tip) })
-                Spacer(Modifier.height(8.dp))
-            }
-            val hint = hintFor(ui)
-            if (hint != null) {
-                Text(hint, color = Color.White, modifier = Modifier.align(Alignment.CenterHorizontally)
-                    .background(Color(0x99000000), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 6.dp))
-                Spacer(Modifier.height(8.dp))
-            }
-            ui.message?.let {
-                Text(it, color = Color(0xFFFF8A80), modifier = Modifier.align(Alignment.CenterHorizontally))
-                Spacer(Modifier.height(8.dp))
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
-                androidx.compose.material3.OutlinedButton(
-                    onClick = { session.undoLast() },
-                    enabled = ui.undoable > 0 && !ui.capturing,
-                ) { Text("Undo", color = if (ui.undoable > 0 && !ui.capturing) Color.White else Color.Gray) }
-                androidx.compose.material3.OutlinedButton(
-                    onClick = { session.captureNow() },
-                    enabled = !ui.capturing && ui.guide?.nearest != null,
-                ) { Text("Shoot", color = Color.White) }
-                Button(
-                    onClick = {
-                        rig?.stopAutopilot()
-                        session.info?.id?.let { nav.replace(Screen.Stitch(it)) }
+            // The hint, then the drawer.
+            Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
+                val hint = ui.message ?: hintFor(ui, session.totalTargets)
+                AnimatedContent(
+                    hint,
+                    transitionSpec = {
+                        (fadeIn(tween(180)) + scaleIn(Motion.bouncy(), initialScale = 0.85f)) togetherWith
+                            (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.9f))
                     },
-                    enabled = (session.info?.session?.frames?.size ?: 0) >= 2 || ui.frames.size >= 2,
-                ) { Text(if (ui.filled.size >= session.totalTargets && session.totalTargets > 0) "Stitch" else "Done") }
+                    label = "hint",
+                ) { h ->
+                    if (h != null) {
+                        GlassChip {
+                            Text(h.uppercase(), style = Type.chip, color = if (h == ui.message) c.danger else c.text)
+                        }
+                    } else Spacer(Modifier.height(36.dp))
+                }
+            }
+            CaptureDrawer(
+                ui = ui,
+                targets = session.targets,
+                total = session.totalTargets,
+                intrinsics = k,
+                settings = settings,
+                expanded = expanded,
+                canChangePlan = canChangePlan,
+                canFinish = (session.info?.session?.frames?.size ?: 0) >= 2,
+                onExpand = { expanded = it },
+                onUndo = { session.undoLast() },
+                onDone = { done() },
+                update = { f -> graph.settings.update(f) },
+            )
+        }
+
+        Iris()
+
+        Scrim(showOnboarding || confirmClose) { confirmClose = false }
+        CenterCard(showOnboarding) {
+            Onboarding {
+                showOnboarding = false
+                graph.settings.update { it.copy(onboardingSeen = true) }
             }
         }
-    }
-    if (showOnboarding) {
-        AlertDialog(
-            onDismissRequest = {},
-            confirmButton = {
-                TextButton(onClick = {
-                    showOnboarding = false
-                    graph.settings.update { it.copy(onboardingSeen = true) }
-                }) { Text("Got it") }
-            },
-            title = { Text("Turn the phone around the camera") },
-            text = {
-                Text("Stand in one spot and turn the phone around its lens, not around yourself. " +
-                    "Aim the crosshair at each dot and hold still — the shutter fires on its own.")
-            },
-        )
+        BottomCard(confirmClose) {
+            StopSheet(
+                shots = taken,
+                canStitch = (session.info?.session?.frames?.size ?: 0) >= 2,
+                onStitch = { confirmClose = false; done() },
+                onDiscard = { confirmClose = false; discard = true; nav.back() },
+                onKeep = { confirmClose = false },
+            )
+        }
     }
 }
 
-/** What the camera is locked to, once the run's first shot has locked it. */
+/** The camera opens like an iris, from where the New sphere button was. */
 @Composable
-private fun LockedCameraBadge(l: LockedCamera) {
-    val lines = buildList {
-        if (l.adaptiveExposure) add("Exposure auto")
+private fun Iris() {
+    val open = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { open.animateTo(1f, tween(620, easing = FastOutSlowInEasing)) }
+    if (open.value >= 1f) return
+    Canvas(Modifier.fillMaxSize()) {
+        val center = Offset(size.width / 2, size.height - 70.dp.toPx())
+        val far = hypot(size.width.toDouble(), size.height.toDouble()).toFloat()
+        val r = far * open.value
+        val path = Path().apply {
+            fillType = PathFillType.EvenOdd
+            addRect(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, size.height))
+            addOval(androidx.compose.ui.geometry.Rect(center, r))
+        }
+        drawPath(path, Color.Black)
+        // A lime rim on the opening.
+        if (r > 0f) drawCircle(Lime.copy(alpha = (1f - open.value) * 0.9f), r, center, style = Stroke(3.dp.toPx()))
+    }
+}
+
+@Composable
+private fun LockedChip(l: LockedCamera) {
+    val c = on
+    val parts = buildList {
+        if (l.adaptiveExposure) add("AUTO EXP")
         else {
             l.exposureS?.let { add(formatExposure(it)) }
-            l.iso?.let { add("ISO ${kotlin.math.round(it).toInt()}") }
+            l.iso?.let { add("ISO${kotlin.math.round(it).toInt()}") }
         }
-        l.focusDiopters?.let { add("Focus ${formatFocus(it)}") }
-        add("WB locked")
+        l.focusDiopters?.let { add(formatFocus(it)) }
+        add("WB")
     }
-    Column(
-        Modifier.padding(start = 8.dp, top = 2.dp).background(Color(0x99000000), RoundedCornerShape(8.dp))
-            .padding(horizontal = 10.dp, vertical = 6.dp),
-    ) {
-        Text("LOCKED", color = Color(0xFF8BD9A6), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-        for (line in lines) Text(line, color = Color.White, style = MaterialTheme.typography.labelMedium)
+    GlassChip {
+        GlyphIcon(Glyph.Lock, c.text, Modifier.size(12.dp))
+        Text(parts.joinToString("  "), style = Type.chip, color = c.text, maxLines = 1)
     }
 }
 
 private fun formatExposure(s: Double): String =
-    if (s >= 0.3) "${kotlin.math.round(s * 10) / 10} s" else "1/${kotlin.math.round(1 / s).toInt()} s"
+    if (s >= 0.3) "${kotlin.math.round(s * 10) / 10}S" else "1/${kotlin.math.round(1 / s).toInt()}"
 
 private fun formatFocus(diopters: Double): String {
     if (diopters < 0.05) return "∞"
     val m = 1 / diopters
-    return if (m < 1) "${kotlin.math.round(m * 100).toInt()} cm" else "${kotlin.math.round(m * 10) / 10} m"
+    return if (m < 1) "${kotlin.math.round(m * 100).toInt()}CM" else "${kotlin.math.round(m * 10) / 10}M"
+}
+
+private fun hintFor(ui: CaptureUiState, total: Int): String? {
+    val g = ui.guide ?: return null
+    if (g.nearest == null) return if (total > 0) "All $total taken · tap Done" else null
+    if (ui.capturing) return null
+    if (!g.rollOk) return "Turn the phone upright"
+    if (!g.steady && g.errorRad < 6 * PI / 180) return "Hold still"
+    g.countdownS?.let { return "Hold still" }
+    return null
+}
+
+/**
+ * The drawer: the settings as short tokens, the map of every target, Undo, the count and Done.
+ * Pull it up (or tap the tokens) and the tokens become controls.
+ */
+@Composable
+private fun CaptureDrawer(
+    ui: CaptureUiState,
+    targets: List<GuideTarget>,
+    total: Int,
+    intrinsics: Intrinsics?,
+    settings: Settings,
+    expanded: Boolean,
+    canChangePlan: Boolean,
+    canFinish: Boolean,
+    onExpand: (Boolean) -> Unit,
+    onUndo: () -> Unit,
+    onDone: () -> Unit,
+    update: ((Settings) -> Settings) -> Unit,
+) {
+    val c = on
+    var drag by remember { mutableStateOf(0f) }
+    val dragState = rememberDraggableState { d -> drag += d }
+    // The drawer rises with the screen.
+    val enter = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        delay(180)
+        enter.animateTo(1f, Motion.bouncy())
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(8.dp).safeBottom()
+            .graphicsLayer { translationY = (1f - enter.value) * 420f }
+            .glass(c, RoundedCornerShape(36.dp), strong = expanded)
+            .draggable(
+                dragState, Orientation.Vertical,
+                onDragStarted = { drag = 0f },
+                onDragStopped = { v ->
+                    if (drag < -24f || v < -600f) onExpand(true)
+                    else if (drag > 24f || v > 600f) onExpand(false)
+                },
+            )
+            .padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            Modifier.align(Alignment.CenterHorizontally).width(56.dp).height(16.dp).pressable { onExpand(!expanded) },
+            contentAlignment = Alignment.Center,
+        ) { Box(Modifier.width(36.dp).height(5.dp).clip(CircleShape).background(c.handle)) }
+
+        AnimatedContent(
+            expanded,
+            transitionSpec = {
+                (fadeIn(tween(220, delayMillis = 60)) + slideInVertically(Motion.bouncy()) { if (targetState) it / 6 else -it / 6 }) togetherWith
+                    fadeOut(tween(120)) using SizeTransform(clip = false) { _, _ -> Motion.bouncy() }
+            },
+            label = "drawer",
+        ) { open ->
+            if (open) DrawerSettings(settings, canChangePlan, onCollapse = { onExpand(false) }, update = update)
+            else Tokens(settings) { onExpand(true) }
+        }
+
+        PlanMap(ui, targets, intrinsics, Modifier.fillMaxWidth().height(if (expanded) 64.dp else 84.dp))
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            ChipButton("Undo", glyph = Glyph.Undo, enabled = ui.undoable > 0 && !ui.capturing, onClick = onUndo)
+            Spacer(Modifier.weight(1f))
+            Row(verticalAlignment = Alignment.Bottom) {
+                RollingNumber(ui.filled.size, Type.number, c.text)
+                Text("/$total", style = Type.number, color = c.muted)
+            }
+            Spacer(Modifier.weight(1f))
+            val complete = total > 0 && ui.filled.size >= total
+            val pulse = rememberInfiniteTransition(label = "donePulse")
+            val breathe by pulse.animateFloat(1f, 1.06f, infiniteRepeatable(tween(700), RepeatMode.Reverse), label = "breathe")
+            AccentButton(
+                "Done", Modifier.graphicsLayer { val s = if (complete) breathe else 1f; scaleX = s; scaleY = s },
+                enabled = canFinish, height = 46.dp, onClick = onDone,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Tokens(settings: Settings, onClick: () -> Unit) {
+    val c = on
+    Row(
+        Modifier.fillMaxWidth().pressable(onClick = onClick),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        val tokens = listOf(
+            if (settings.outputWidth >= 16384) "16K" else "8K",
+            if (settings.highQuality) "HQ" else "STD",
+            if (settings.adaptiveExposure) "AE AUTO" else "AE LOCK",
+            "DOWN ${settings.nadirShots}",
+        )
+        for (t in tokens) {
+            Box(Modifier.height(26.dp).clip(CircleShape).background(c.chip).padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
+                Text(t, style = Type.chip, color = c.text, maxLines = 1)
+            }
+        }
+        Spacer(Modifier.weight(1f))
+        GlyphIcon(Glyph.ChevronUp, c.text, Modifier.size(16.dp), "Capture settings")
+    }
+}
+
+@Composable
+private fun DrawerSettings(settings: Settings, canChangePlan: Boolean, onCollapse: () -> Unit, update: ((Settings) -> Settings) -> Unit) {
+    val c = on
+    // 16K needs roughly 4x the memory of 8K; only offer it where that is comfortable.
+    val canDo16k = remember { Platform.totalMemoryBytes() >= 7L * 1024 * 1024 * 1024 }
+    val atFirstShot = if (canChangePlan) null else "Set at the first shot"
+    Column {
+        Row(Modifier.fillMaxWidth().pressable(onClick = onCollapse), verticalAlignment = Alignment.CenterVertically) {
+            Label("Capture settings", Modifier.weight(1f))
+            GlyphIcon(Glyph.ChevronDown, c.muted, Modifier.size(16.dp))
+        }
+        Spacer(Modifier.height(4.dp))
+        SettingLine("Size", if (canDo16k) null else "16K needs 8 GB of memory") {
+            Segmented(listOf(8192, 16384), settings.outputWidth, { if (it == 8192) "8K" else "16K" },
+                Modifier.width(segmentedWidth(2)), optionEnabled = { it == 8192 || canDo16k }) { v -> update { it.copy(outputWidth = v) } }
+        }
+        Hairline(Modifier.fillMaxWidth())
+        SettingLine("Stitch", null) {
+            Segmented(listOf(false, true), settings.highQuality, { if (it) "HIGH" else "STD" },
+                Modifier.width(segmentedWidth(2, 56.dp))) { v -> update { it.copy(highQuality = v) } }
+        }
+        Hairline(Modifier.fillMaxWidth())
+        SettingLine("Exposure", atFirstShot) {
+            Segmented(listOf(false, true), settings.adaptiveExposure, { if (it) "AUTO" else "LOCK" },
+                Modifier.width(segmentedWidth(2, 56.dp)), enabled = canChangePlan) { v -> update { it.copy(adaptiveExposure = v) } }
+        }
+        Hairline(Modifier.fillMaxWidth())
+        SettingLine("Shots straight down", atFirstShot) {
+            Segmented(listOf(0, 1, 2), settings.nadirShots, { it.toString() },
+                Modifier.width(segmentedWidth(3, 40.dp)), enabled = canChangePlan) { v -> update { it.copy(nadirShots = v) } }
+        }
+        Hairline(Modifier.fillMaxWidth())
+        SettingLine("Overlap", atFirstShot) {
+            Segmented(listOf(0.25, 0.3, 0.4), settings.overlap, { "${(it * 100).toInt()}%" },
+                Modifier.width(segmentedWidth(3, 48.dp)), enabled = canChangePlan) { v -> update { it.copy(overlap = v) } }
+        }
+    }
+}
+
+@Composable
+fun SettingLine(title: String, note: String?, control: @Composable () -> Unit) {
+    val c = on
+    Row(Modifier.fillMaxWidth().height(if (note != null) 58.dp else 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = Type.body, color = c.text)
+            if (note != null) Text(note, style = Type.bodySmall.copy(fontSize = Type.label.fontSize), color = c.muted)
+        }
+        control()
+    }
+}
+
+/**
+ * Every target where it is on the sphere (an equirectangular map: one at each pole, the most on
+ * the horizon, as the plan made them), the camera's view as a frame, and the next target
+ * breathing. A new shot pops its dot and sends out a ring.
+ */
+@Composable
+private fun PlanMap(ui: CaptureUiState, targets: List<GuideTarget>, k: Intrinsics?, modifier: Modifier) {
+    val c = on
+    val pops = remember(targets) { mutableStateMapOf<Int, Animatable<Float, AnimationVector1D>>() }
+    val ripples = remember(targets) { mutableStateMapOf<Int, Animatable<Float, AnimationVector1D>>() }
+    var known by remember(targets) { mutableStateOf<Set<Int>?>(null) }
+    LaunchedEffect(ui.filled, targets) {
+        val before = known
+        known = ui.filled
+        if (before == null) {
+            // What was there already appears without fuss.
+            for (i in ui.filled) pops[i] = Animatable(1f)
+            return@LaunchedEffect
+        }
+        for (i in ui.filled - before) {
+            val pop = Animatable(0f).also { pops[i] = it }
+            val ripple = Animatable(0f).also { ripples[i] = it }
+            launch { pop.animateTo(1f, androidx.compose.animation.core.spring(dampingRatio = 0.4f, stiffness = 500f)) }
+            launch { ripple.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
+        }
+        for (i in before - ui.filled) pops.remove(i)
+    }
+    val t = rememberInfiniteTransition(label = "next")
+    val breathe by t.animateFloat(0f, 1f, infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Reverse), label = "nextBreathe")
+    val nextIndex = ui.guide?.nearest?.index
+    val q = ui.orientation
+    Canvas(modifier) {
+        val padX = 6.dp.toPx()
+        val padY = 7.dp.toPx()
+        val w = size.width - 2 * padX
+        val h = size.height - 2 * padY
+        fun x(yawDeg: Double) = (padX + (yawDeg + 180) / 360 * w).toFloat()
+        fun y(pitchDeg: Double) = (padY + (90 - pitchDeg) / 180 * h).toFloat()
+        drawLine(c.dotEmpty, Offset(padX, size.height / 2), Offset(size.width - padX, size.height / 2), 1.dp.toPx())
+        val base = 3.4.dp.toPx()
+        for (tg in targets) {
+            val p = Offset(x(tg.plan.yawDeg), y(tg.plan.pitchDeg))
+            val pop = pops[tg.index]?.value
+            if (pop != null && tg.index in ui.filled) {
+                ripples[tg.index]?.value?.takeIf { it in 0.001f..0.999f }?.let { r ->
+                    drawCircle(c.accentInk.copy(alpha = 1f - r), base + 12.dp.toPx() * r, p, style = Stroke(1.5.dp.toPx()))
+                }
+                drawCircle(c.accentInk, base * pop, p)
+            } else if (tg.index == nextIndex) {
+                drawCircle(c.text, base + breathe * 1.6.dp.toPx(), p, style = Stroke(1.5.dp.toPx()))
+            } else {
+                drawCircle(c.dotEmpty, 2.4.dp.toPx(), p)
+            }
+        }
+        // Where the camera looks, as big as what it sees.
+        if (q != null && k != null) {
+            val (yaw, pitch) = yawPitchOf(opticalAxis(q))
+            val fw = (k.hfovRad.toDeg() / 360 * w).toFloat()
+            val fh = (k.vfovRad.toDeg() / 180 * h).toFloat()
+            val cx = x(yaw.toDeg())
+            val cy = y(pitch.toDeg())
+            for (dx in listOf(-w, 0f, w)) {
+                drawRoundRect(
+                    c.text, Offset(cx + dx - fw / 2, cy - fh / 2), Size(fw, fh), CornerRadius(3.dp.toPx()),
+                    style = Stroke(1.5.dp.toPx()),
+                )
+            }
+        }
+    }
 }
 
 /**
@@ -270,205 +599,119 @@ private fun formatFocus(diopters: Double): String {
  */
 @Composable
 private fun ParallaxTipCard(tip: ParallaxTip, canRetake: Boolean, onRetake: () -> Unit, onDismiss: () -> Unit) {
+    val c = on
     LaunchedEffect(tip) {
         delay(12_000)
         onDismiss()
     }
     Column(
-        Modifier.fillMaxWidth().background(Color(0xE6202020), RoundedCornerShape(12.dp)).padding(14.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp).glass(c, RoundedCornerShape(24.dp), strong = true).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            "Shots ${tip.other} and ${tip.frame} don't line up",
-            color = Color(0xFFFFC66D), style = MaterialTheme.typography.titleSmall,
-        )
-        Spacer(Modifier.height(4.dp))
+        Text("Shots ${tip.other} and ${tip.frame} don't line up", style = Type.button, color = c.warn)
         Text(
             "Near things moved against far ones by ${kotlin.math.round(tip.degrees * 10) / 10}°: the phone moved " +
-                "instead of turning. Keep the camera in one spot and turn the phone around it; step around it " +
-                "rather than swinging it around you.",
-            color = Color.White, style = MaterialTheme.typography.bodySmall,
+                "instead of turning. Keep the camera in one spot and turn the phone around it.",
+            style = Type.bodySmall, color = c.text,
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = onDismiss) { Text("OK", color = Color.White) }
-            if (canRetake) TextButton(onClick = onRetake) { Text("Retake shot ${tip.frame}", color = Color(0xFF8BD9A6)) }
+        Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            ChipButton("OK", onClick = onDismiss)
+            if (canRetake) AccentButton("Retake ${tip.frame}", height = 46.dp, onClick = onRetake)
         }
     }
-}
-
-private fun hintFor(ui: CaptureUiState): String? {
-    val g = ui.guide ?: return null
-    if (g.nearest == null) return "All targets captured — tap Stitch"
-    if (ui.capturing) return null
-    if (!g.rollOk) return "Turn the phone upright (follow the arrow)"
-    if (!g.steady && g.errorRad < 6 * PI / 180) return "Hold still"
-    g.countdownS?.let { return "Hold still…" }
-    return null
 }
 
 @Composable
-private fun CaptureOverlay(
-    ui: CaptureUiState,
-    targets: List<GuideTarget>,
-    unfilled: List<GuideTarget>,
-    k: Intrinsics,
-    modifier: Modifier,
-) {
-    val q = ui.orientation ?: return
-    val textMeasurer = rememberTextMeasurer()
-    Canvas(modifier) {
-        val map = ViewMapping(size.width, size.height, k)
-        drawPlacedFrames(ui, q, map)
-        val unfilledSet = unfilled.map { it.index }.toSet()
-        val nearest = ui.guide?.nearest
-        // Targets.
-        for (t in targets) {
-            val p = map.project(q, t.dir) ?: continue
-            val c = Offset(p.first, p.second)
-            if (t.index !in unfilledSet) {
-                drawCircle(Color(0xFF8BD9A6), radius = 5.dp.toPx(), center = c)
-                continue
-            }
-            val isNext = t.index == nearest?.index
-            drawCircle(Color.White.copy(alpha = if (isNext) 1f else 0.7f), radius = (if (isNext) 16 else 9).dp.toPx(),
-                center = c, style = Stroke(width = 2.5.dp.toPx()))
-            if (isNext) {
-                val g = ui.guide
-                val prog = g?.holdProgress ?: 0f
-                if (prog > 0f) {
-                    drawArc(Color(0xFF8BD9A6), -90f, 360f * prog, false,
-                        topLeft = Offset(c.x - 22.dp.toPx(), c.y - 22.dp.toPx()), size = Size(44.dp.toPx(), 44.dp.toPx()),
-                        style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round))
-                }
-                // The countdown, in whole seconds left (only the long one before the first shot).
-                g?.countdownS?.takeIf { g.holdNs >= 1_000_000_000L }?.let { left ->
-                    val label = kotlin.math.ceil(left).toInt().coerceAtLeast(1).toString()
-                    val layout = textMeasurer.measure(label, countdownStyle)
-                    drawText(layout, topLeft = Offset(c.x - layout.size.width / 2f, c.y - layout.size.height / 2f))
-                }
-            }
-        }
-        // Crosshair on the optical axis.
-        val axis = map.project(q, opticalAxis(q))
-        val center = if (axis != null) Offset(axis.first, axis.second) else Offset(size.width / 2, size.height / 2)
-        val onTarget = (ui.guide?.errorRad ?: 1.0) < 2 * PI / 180
-        val cross = if (onTarget) Color(0xFF8BD9A6) else Color.White
-        val r = 12.dp.toPx()
-        drawLine(cross, Offset(center.x - r, center.y), Offset(center.x + r, center.y), 2.dp.toPx())
-        drawLine(cross, Offset(center.x, center.y - r), Offset(center.x, center.y + r), 2.dp.toPx())
-        // The level, on the phone's own crosshair: which way, and how far, to turn it upright.
-        // Not near the poles, where roll and yaw are the same thing and no roll is asked for.
-        val g = ui.guide
-        if (g != null && nearest != null && abs(nearest.plan.pitchDeg) <= 80.0) {
-            drawRollGauge(center, g.rollRad, g.rollOk, textMeasurer)
-        }
-        // Arrow towards the next target when it is far off.
-        if (nearest != null) {
-            val p = map.project(q, nearest.dir)
-            val far = p == null || p.first < 0 || p.second < 0 || p.first > size.width || p.second > size.height ||
-                (ui.guide?.errorRad ?: 0.0) > 20 * PI / 180
-            if (far) {
-                val (dx, dy) = map.screenDirection(q, nearest.dir)
-                drawArrow(center, dx, dy)
-            }
-        }
+private fun Onboarding(onDone: () -> Unit) {
+    val c = on
+    Column(
+        Modifier.padding(24.dp).glass(c, RoundedCornerShape(32.dp), strong = true).padding(22.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        SpinningGlobe(Modifier.size(64.dp).align(Alignment.CenterHorizontally))
+        Text("Turn the phone around the camera", style = Type.button.copy(fontSize = Type.title.fontSize * 0.7f), color = c.text)
+        Text(
+            "Stand in one spot and turn the phone around its lens, not around yourself. Put the crosshair on each " +
+                "dot and hold still: the photo takes itself. Tap Done whenever you have enough.",
+            style = Type.bodySmall, color = c.muted,
+        )
+        AccentButton("Got it", Modifier.fillMaxWidth(), height = 50.dp, onClick = onDone)
     }
 }
 
-private fun DrawScope.drawPlacedFrames(ui: CaptureUiState, q: Quaternion, map: ViewMapping) {
-    val rCur = worldFromCamera(q).transposed()
-    val view = viewFromCameraPixels(map.scale, map.offsetX, map.offsetY)
-    val kv = kMatrix(map.intrinsics)
-    for (f in ui.frames) {
-        val thumb = f.thumbnail ?: continue
-        val rel = rCur * f.rWorldFromCamera
-        // Every corner must be in front of the camera, or the homography folds.
-        val kf = f.intrinsics
-        val corners = listOf(Vec3(-0.5, -0.5, 1.0), Vec3(kf.width - 0.5, -0.5, 1.0),
-            Vec3(kf.width - 0.5, kf.height - 0.5, 1.0), Vec3(-0.5, kf.height - 0.5, 1.0))
-        val inFront = corners.all { c -> (rel * (kInverse(kf) * c)).let { it.z > 0.15 * it.norm } }
-        if (!inFront) continue
-        val h = view * kv * rel * kInverse(kf) * thumbToFrame(thumb.width, thumb.height, kf.width, kf.height)
-        drawImageHomography(thumb, h, alpha = 0.55f)
-    }
-}
-
-private val countdownStyle = TextStyle(color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-private val gaugeStyle = TextStyle(color = Color(0xFFFFC66D), fontSize = 13.sp, fontWeight = FontWeight.Bold)
-
-/**
- * A ring around the next target: a mark at 12 o'clock and an arc from it with
- * an arrowhead, showing which way to turn the phone about the lens and how far
- * (drawn 3x, so a few degrees are visible; the label says the real angle).
- * [rollRad] > 0 is the phone turned clockwise, as its user sees it.
- */
-private fun DrawScope.drawRollGauge(c: Offset, rollRad: Double, ok: Boolean, measurer: TextMeasurer) {
-    val r = 36.dp.toPx()
-    val tl = Offset(c.x - r, c.y - r)
-    val box = Size(2 * r, 2 * r)
-    drawCircle(Color.White.copy(alpha = 0.25f), radius = r, center = c, style = Stroke(width = 2.dp.toPx()))
-    drawLine(Color.White, Offset(c.x, c.y - r - 6.dp.toPx()), Offset(c.x, c.y - r + 6.dp.toPx()), 2.5.dp.toPx(), cap = StrokeCap.Round)
-    val rollDeg = rollRad * 180 / PI
-    if (abs(rollDeg) < 0.5) return
-    val col = if (ok) Color(0xFF8BD9A6) else Color(0xFFFFC66D)
-    // Turning the phone counter-clockwise fixes a clockwise roll: a negative (CCW) sweep.
-    val sweep = (-rollDeg * 3).coerceIn(-170.0, 170.0).toFloat()
-    drawArc(col, -90f, sweep, false, topLeft = tl, size = box, style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round))
-    if (ok) return
-    // Arrowhead at the end, along the direction of turn.
-    val end = (-90f + sweep) * (PI / 180).toFloat()
-    val tip = Offset(c.x + r * cos(end), c.y + r * sin(end))
-    val dir = if (sweep < 0) -1f else 1f
-    val tx = -sin(end) * dir
-    val ty = cos(end) * dir
-    val head = 12.dp.toPx()
-    val path = Path().apply {
-        moveTo(tip.x + tx * head * 0.7f, tip.y + ty * head * 0.7f)
-        lineTo(tip.x - tx * head * 0.5f + cos(end) * head * 0.6f, tip.y - ty * head * 0.5f + sin(end) * head * 0.6f)
-        lineTo(tip.x - tx * head * 0.5f - cos(end) * head * 0.6f, tip.y - ty * head * 0.5f - sin(end) * head * 0.6f)
-        close()
-    }
-    drawPath(path, col)
-    val label = measurer.measure("${kotlin.math.round(abs(rollDeg)).toInt()}°", gaugeStyle)
-    val lx = c.x + (r + 16.dp.toPx()) * cos(end) - label.size.width / 2f
-    val ly = c.y + (r + 16.dp.toPx()) * sin(end) - label.size.height / 2f
-    drawText(label, topLeft = Offset(lx, ly))
-}
-
-private fun DrawScope.drawArrow(from: Offset, dx: Float, dy: Float) {
-    val len = 70.dp.toPx()
-    val start = Offset(from.x + dx * 30.dp.toPx(), from.y + dy * 30.dp.toPx())
-    val end = Offset(start.x + dx * len, start.y + dy * len)
-    val col = Color(0xFFFFC66D)
-    drawLine(col, start, end, 5.dp.toPx(), cap = StrokeCap.Round)
-    val ang = atan2(dy, dx)
-    val head = 18.dp.toPx()
-    val path = Path().apply {
-        moveTo(end.x + cos(ang) * head * 0.6f, end.y + sin(ang) * head * 0.6f)
-        lineTo(end.x + cos(ang + 2.4f) * head, end.y + sin(ang + 2.4f) * head)
-        lineTo(end.x + cos(ang - 2.4f) * head, end.y + sin(ang - 2.4f) * head)
-        close()
-    }
-    drawPath(path, col)
-}
-
-/** Coverage at a glance: an equirectangular map with every target and the current view. */
 @Composable
-private fun MiniMap(ui: CaptureUiState, targets: List<GuideTarget>, modifier: Modifier) {
-    Canvas(modifier.background(Color(0x99000000), RoundedCornerShape(4.dp))) {
-        fun toMap(yawDeg: Double, pitchDeg: Double) =
-            Offset(((yawDeg + 180) / 360 * size.width).toFloat(), ((90 - pitchDeg) / 180 * size.height).toFloat())
-        drawLine(Color(0x44FFFFFF), Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 1f)
-        for (t in targets) {
-            val filled = t.index in ui.filled
-            drawCircle(if (filled) Color(0xFF8BD9A6) else Color(0x88FFFFFF), radius = if (filled) 3.5f.dp.toPx() else 2.dp.toPx(),
-                center = toMap(t.plan.yawDeg, t.plan.pitchDeg))
+private fun StopSheet(shots: Int, canStitch: Boolean, onStitch: () -> Unit, onDiscard: () -> Unit, onKeep: () -> Unit) {
+    val c = on
+    Column(
+        Modifier.fillMaxWidth().padding(8.dp).safeBottom()
+            .glass(c, RoundedCornerShape(32.dp), strong = true).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Text("Stop this sphere?", style = Type.button, color = c.text)
+        Text(
+            "$shots ${if (shots == 1) "photo" else "photos"} so far. " +
+                if (canStitch) "Stitch what you have, or throw it away." else "One photo is not enough to stitch.",
+            style = Type.bodySmall, color = c.muted,
+        )
+        if (canStitch) AccentButton("Stitch $shots photos", Modifier.fillMaxWidth(), height = 50.dp, onClick = onStitch)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChipButton("Keep shooting", Modifier.weight(1f), onClick = onKeep)
+            DangerChip("Discard", Modifier.weight(1f), onClick = onDiscard)
         }
-        val q = ui.orientation ?: return@Canvas
-        val (yaw, pitch) = yawPitchOf(opticalAxis(q))
-        val c = toMap(yaw.toDeg(), pitch.toDeg())
-        drawCircle(Color(0xFFFFC66D), radius = 4.dp.toPx(), center = c, style = Stroke(1.5.dp.toPx()))
     }
 }
 
-@Suppress("unused")
-private fun absDeg(x: Double) = abs(x).toDeg()
+@Composable
+private fun DangerChip(text: String, modifier: Modifier, onClick: () -> Unit) {
+    val c = on
+    Box(
+        modifier.height(46.dp).clip(CircleShape).background(c.danger.copy(alpha = 0.14f)).pressable(onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) { Text(text, style = Type.body, color = c.danger) }
+}
+
+/** A dimmed backdrop that closes what is over it. */
+@Composable
+fun Scrim(visible: Boolean, onDismiss: () -> Unit) {
+    AnimatedVisibility(visible, enter = fadeIn(tween(200)), exit = fadeOut(tween(220))) {
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.38f)).pressable(onClick = onDismiss))
+    }
+}
+
+@Composable
+fun CenterCard(visible: Boolean, content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        AnimatedVisibility(
+            visible,
+            enter = fadeIn(tween(200)) + scaleIn(Motion.bouncy(), initialScale = 0.86f),
+            exit = fadeOut(tween(160)) + scaleOut(tween(160), targetScale = 0.94f),
+        ) { content() }
+    }
+}
+
+@Composable
+fun BottomCard(visible: Boolean, content: @Composable () -> Unit) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+        AnimatedVisibility(
+            visible,
+            enter = slideInVertically(Motion.bouncy()) { it } + fadeIn(),
+            exit = slideOutVertically(Motion.settled()) { it } + fadeOut(),
+        ) { content() }
+    }
+}
+
+/** A screen that cannot go on: why, and the way out. */
+@Composable
+fun Blocked(text: String, action: Pair<String, () -> Unit>? = null, onBack: () -> Unit) {
+    val c = on
+    Column(
+        Modifier.fillMaxSize().background(c.background).safeDrawingPadding().padding(28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        SpinningGlobe(Modifier.size(96.dp))
+        Text(text, style = Type.body, color = c.text, textAlign = TextAlign.Center)
+        action?.let { (label, run) -> AccentButton(label, height = 50.dp, onClick = run) }
+        ChipButton("Back", glyph = Glyph.Back, onClick = onBack)
+    }
+}

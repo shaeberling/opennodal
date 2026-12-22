@@ -60,20 +60,22 @@ files, the gallery, keeping a long job alive).
    exposure/2; iOS photo host time + exposure/2); its orientation is the buffer SLERPed there.
    The JPEG is written as the camera produced it (sensor-up with an EXIF Orientation tag is fine:
    the core applies it).
-5. session.json is rewritten atomically after every frame, so a capture can be resumed
-   (*Continue* on Home) and re-stitched at any time.
+5. session.json is rewritten atomically after every frame, so a capture survives the app being
+   closed and can be re-stitched at any time. A finished sphere is not shot into again: *Done*
+   ends the session and opens the viewer, which stitches it.
 
 The overlay draws each captured frame's thumbnail through the homography
 `view · K · R_curᵀ · R_frame · K⁻¹ · thumb→frame`, so the sphere visibly fills up without GL; the
 viewer draws the six cube faces (`os_equirect_to_cube`) the same way, split into 8 × 8 cells so
 cells behind the eye can be skipped.
 
-A stitch belongs to a visit to the stitch screen (`Screen.Stitch.visit`): the screen starts it
-once, so coming back from the viewer shows the finished stitch instead of stitching again, and
-*Stitch* on Home is a new visit that does. With *High quality stitching* on (Settings) the full
+A stitch belongs to a visit to the viewer from *Done* on the capture screen (`Screen.Viewer.stitchVisit`):
+the viewer starts it once, so coming back from *Photos* shows the stitch instead of stitching again; a
+sphere opened from Home is not restitched (its viewer offers *Stitch* when there is no result). With
+*High quality* stitching on (Settings, or the capture drawer) the full
 stitch passes `high_quality` (see CORE.md, Parallax): slower, straighter edges where the phone
-moved between shots; the preview is unchanged, and the stitch says "high quality" beside its
-software. *Photos* (Home, the stitch screen, the viewer) shows the
+moved between shots; the preview is unchanged, and the viewer's details say "high quality" beside its
+software. *Photos* (Home's long-press menu, the viewer) shows the
 session's frames as the camera took them, with the last stitch's misalignment flags, where each
 looked (yaw, pitch) and its exposure; tap for full screen, swipe between them, pinch or double-tap
 to zoom.

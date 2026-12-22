@@ -163,7 +163,7 @@ Written by `os_stitch` (also returned in its buffer):
 `software` is what stitched it (the app's version and the commit it was built from, "+" for a
 build with uncommitted changes); the panorama carries the same as EXIF `Software` and XMP
 `GPano:StitchingSoftware`, and the app that took the photos (session.json `app_version`) as
-`GPano:CaptureSoftware`. The app shows it on Home, the stitch screen and the viewer.
+`GPano:CaptureSoftware`. The app shows it in the viewer's details.
 
 `matches` counts a frame's feature matches, `flow_matches` the optical-flow correspondences that
 tied it to frames features could not (`rms_*` is from the features where there are any).

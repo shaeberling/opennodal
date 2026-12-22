@@ -157,6 +157,8 @@ kotlin {
             dependencies {
                 implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0'
                 implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0'
+                // Local dates and times for the gallery's captions.
+                implementation 'org.jetbrains.kotlinx:kotlinx-datetime:0.7.1'
                 api 'com.squareup.okio:okio:3.18.1'
 
                 implementation compose.runtime
