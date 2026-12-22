@@ -314,6 +314,62 @@ std::vector<PairFlow> pairFlows(const std::vector<const Warped*>& frames, const 
 
 }  // namespace
 
+SeamStats seamError(const std::vector<const Warped*>& frames, const Canvas& c, const cv::Mat& labels) {
+  const float maxFlow = (float)std::max(3.0, deg2rad(12.0) * pxPerRad(c));
+  std::vector<PairFlow> pfs = pairFlows(frames, c, maxFlow, false);
+  std::vector<float> lens;
+  std::vector<std::pair<cv::Point, float>> all;
+  auto label = [&](int x, int y) -> int {
+    if (y < 0 || y >= labels.rows) return -1;
+    if (c.wrapX()) x = ((x % labels.cols) + labels.cols) % labels.cols;
+    else if (x < 0 || x >= labels.cols) return -1;
+    uint16_t l = labels.at<uint16_t>(y, x);
+    return l == kNoLabel ? -1 : l;
+  };
+  for (const PairFlow& pf : pfs) {
+    for (int yy = 0; yy < pf.flow.rows; ++yy)
+      for (int xx = 0; xx < pf.flow.cols; ++xx) {
+        const float cf = pf.conf.at<float>(yy, xx);
+        if (cf < 0.25f) continue;
+        const int x = pf.box.x + xx, y = pf.box.y + yy;
+        // On the equirect canvas the caps replace everything beyond 55 degrees.
+        if (c.kind == Canvas::kEquirect && std::abs(90.0 - (y + 0.5) / c.height * 180.0) > 55.0) continue;
+        const int l = label(x, y);
+        if (l != pf.a && l != pf.b) continue;
+        const int other = l == pf.a ? pf.b : pf.a;
+        if (label(x + 1, y) != other && label(x - 1, y) != other && label(x, y + 1) != other && label(x, y - 1) != other)
+          continue;
+        const cv::Vec2f f = pf.flow.at<cv::Vec2f>(yy, xx);
+        const float len = std::hypot(f[0], f[1]);
+        lens.push_back(len);
+        all.push_back({cv::Point(c.wrapX() ? ((x % c.width) + c.width) % c.width : x, y), len});
+      }
+  }
+  SeamStats st;
+  st.pixels = (int)lens.size();
+  if (lens.empty()) return st;
+  double sum = 0;
+  int broken = 0;
+  double excess = 0;
+  for (float v : lens) sum += v, broken += v > 1.5f, excess += std::max(0.f, v - 1.f);
+  st.meanPx = sum / lens.size();
+  st.brokenPx = broken;
+  st.excessPx = excess;
+  st.brokenFrac = (double)broken / lens.size();
+  std::nth_element(lens.begin(), lens.begin() + lens.size() * 95 / 100, lens.end());
+  st.p95Px = lens[lens.size() * 95 / 100];
+  // The worst places, at least 2 degrees apart.
+  std::sort(all.begin(), all.end(), [](auto& p, auto& q) { return p.second > q.second; });
+  const double minD = deg2rad(2.0) * pxPerRad(c);
+  for (auto& p : all) {
+    if (st.worst.size() >= 20 || p.second < 1.5f) break;
+    bool near = false;
+    for (auto& q : st.worst) near = near || cv::norm(p.first - q.first) < minD;
+    if (!near) st.worst.push_back(p);
+  }
+  return st;
+}
+
 std::vector<FlowMatches> flowCorrespondences(const std::vector<const Warped*>& frames, const Canvas& c,
                                              double minConf, int maxPerPair) {
   const float maxFlow = (float)std::max(3.0, deg2rad(6.0) * pxPerRad(c));

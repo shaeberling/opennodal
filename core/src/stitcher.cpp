@@ -531,6 +531,7 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       bo.cauchyPx = 2.0 / regScale;
       // Debug knobs for experiments.
       if (getenv("OS_NO_FRAME_FOCAL")) bo.refineFrameFocal = false;
+      if (getenv("OS_FIX_FOCAL")) bo.refineFocal = false;
       bo.refinePrincipalPoint = pairs.size() >= 8 && !getenv("OS_NO_PP");
 
       // The intrinsics are observable only through rotation: frames that all
@@ -1038,6 +1039,23 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
         sw[i] = warpFrame(small[i], sc, wp, frameFootprint(sc, wp.R, wp.K, small[i].size()), kWarpEdgeDist);
       }
     });
+    if (const char* dump = getenv("OS_DUMP_WARPS")) {  // experiments: each frame on the seam canvas
+      for (int i = 0; i < N; ++i) {
+        if (sw[i].fp.empty()) continue;
+        cv::Mat g;
+        cv::pow(cv::max(sw[i].img, 0.0f), 1 / 2.2, g);
+        g.convertTo(g, CV_8UC3, 255);
+        cv::Mat bgra;
+        cv::cvtColor(g, bgra, cv::COLOR_BGR2BGRA);
+        std::vector<cv::Mat> ch;
+        cv::split(bgra, ch);
+        ch[3] = sw[i].mask;
+        cv::merge(ch, bgra);
+        char name[512];
+        snprintf(name, sizeof name, "%s/w%02d_%d_%d.png", dump, i, sw[i].fp.roi.x, sw[i].fp.roi.y);
+        cv::imwrite(name, bgra);
+      }
+    }
     std::vector<const Warped*> swp;
     std::vector<int> swIdx;
     for (int i = 0; i < N; ++i) {
@@ -1108,6 +1126,41 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
         shiftMainRoi[swIdx[k]] = swp[k]->fp.roi;
       }
       lap("deghost");
+    }
+    if (getenv("OS_SEAM_EVAL")) {
+      // Experiments: how far apart the frames still are at the seams, as blended.
+      std::vector<Warped> se(N);
+      cv::parallel_for_(cv::Range(0, (int)swIdx.size()), [&](const cv::Range& r) {
+        for (int k = r.start; k < r.end; ++k) {
+          const int i = swIdx[k];
+          WarpParams wp;
+          wp.R = frames[i].R;
+          wp.K = Ks;
+          wp.K.f *= frames[i].focalScale;
+          wp.cubic = false;
+          for (int ch = 0; ch < 3; ++ch) wp.gain[ch] = corr[i][ch];
+          std::copy(vig, vig + 3, wp.vig);
+          if (!shiftMain[i].empty()) {
+            wp.shift = &shiftMain[i];
+            wp.shiftRoi = shiftMainRoi[i];
+            wp.shiftScale = 1;
+          }
+          se[i] = warpFrame(small[i], sc, wp, frameFootprint(sc, wp.R, wp.K, small[i].size()));
+        }
+      });
+      std::vector<const Warped*> sep;
+      for (int i : swIdx) sep.push_back(&se[i]);
+      SeamStats st = seamError(sep, sc, labelsLocal);
+      json worst = json::array();
+      for (auto& [p, v] : st.worst) {
+        Vec3 d = sc.dir(p.x, p.y);
+        double yaw, pitch;
+        yawPitchFromDir(d, yaw, pitch);
+        worst.push_back({{"x", p.x}, {"y", p.y}, {"yaw_deg", rad2deg(yaw)}, {"pitch_deg", rad2deg(pitch)}, {"px", v}});
+      }
+      rep["seam_error"] = {{"canvas_width", Ws}, {"pixels", st.pixels}, {"mean_px", st.meanPx}, {"p95_px", st.p95Px},
+                           {"broken_frac", st.brokenFrac}, {"broken_px", st.brokenPx}, {"excess_px", st.excessPx},
+                           {"worst", worst}};
     }
     // Map local labels back to frame indices.
     cv::Mat labels(labelsLocal.size(), CV_16U);

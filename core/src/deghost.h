@@ -33,6 +33,20 @@ struct DeghostStats {
 std::vector<cv::Mat> deghostFields(const std::vector<const Warped*>& frames, const Canvas& c,
                                    const cv::Mat& labels, DeghostStats* stats = nullptr, bool hq = false);
 
+// What is left of the parallax where it shows: the flow between the two frames
+// that meet at each seam pixel (labels as findSeams gave them), measured on the
+// frames as they will be blended (their displacements applied), where an edge
+// pins it. Canvas pixels.
+struct SeamStats {
+  int pixels = 0;          // seam pixels with a trusted measurement
+  double meanPx = 0, p95Px = 0;
+  double brokenFrac = 0;   // fraction of them off by more than 1.5 px
+  int brokenPx = 0;        // how many: the length of visibly broken seam, in canvas pixels
+  double excessPx = 0;     // sum over them of max(0, |flow| - 1): how badly
+  std::vector<std::pair<cv::Point, float>> worst;  // where, and by how much (the 20 worst places)
+};
+SeamStats seamError(const std::vector<const Warped*>& frames, const Canvas& c, const cv::Mat& labels);
+
 // Correspondences from optical flow between overlapping frames on canvas c: for
 // frames a < b, canvas points of a's content and where the same content lies in
 // b, where the flow is trusted (> minConf), thinned to about maxPerPair. For

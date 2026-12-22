@@ -18,6 +18,7 @@ caches, panoramas or reports: every run starts from the frames.
 | `2026-11-07-pixel11-bathroom` | the 8192 stitch failed in the seam graph cut (`maxFlow`: `!edges.empty()`); the viewer stretched the cropped result over the whole sphere | 231e58f, 64ff2fb |
 | `2026-11-07-pixel11-office` | the crop kept a 316 px band of ceiling out of 4096 instead of the capture | ddd4108 |
 | `2026-11-07-pixel11-garden` | handheld well off the lens: seams stepped and doubled (the -45° row barely matched the horizon), black specks where frame corners did not meet | this change |
+| `2026-12-20-pixel11-hotel-tv` | **open:** the TV wall, a pillar about 1.5 m away, breaks at the seams: about 4–5° of parallax between neighbouring shots in an overlap that is all pillar | — |
 
 ## What a case must satisfy: `expect.json`
 
@@ -38,6 +39,8 @@ caches, panoramas or reports: every run starts from the frames.
     "focal_px": [2850, 3100],         // calibrated focal, in session.json's pixels
     "max_seam_flow_px": 2.6,          // mean flow between overlapping frames before the parallax
                                       // correction (report deghost.main), i.e. how well they align
+    "max_seam_error_px": 0.65,        // after it, across the seam lines as blended (report seam_error,
+    "max_seam_broken_frac": 0.09,     // stitched with OS_SEAM_EVAL=1): mean, and the share off by > 1.5 px
     "cube_black": {"ny": [0.97, null]}, // fraction of a viewer cube face that is black (nothing captured)
     "reference": {"min_coverage_iou": 0.9, "max_mean_abs_diff": 12}
   }

@@ -35,8 +35,9 @@ def stitch(src: pathlib.Path, width: int, work: pathlib.Path):
     shutil.copytree(src, d, ignore=shutil.ignore_patterns("expect.json", "expected.jpg", "*.feat",
                                                           "alignment.json", "pano.jpg", "preview.jpg"))
     out = work / "pano.jpg"
-    p = subprocess.run([str(CLI), "stitch", str(d), str(out), "--width", str(width)],
-                       capture_output=True, text=True)
+    # OS_SEAM_EVAL: the report also says how far apart the frames still are at the seams.
+    p = subprocess.run([str(CLI), "stitch", str(d), str(out), "--width", str(width)] + os.environ.get("OS_STITCH_FLAGS", "").split(),
+                       capture_output=True, text=True, env={**os.environ, "OS_SEAM_EVAL": "1"})
     last = (p.stdout.strip().splitlines() or [""])[-1]
     try:
         report = json.loads(last)
@@ -93,6 +94,10 @@ def measure(report: dict, pano: pathlib.Path, work: pathlib.Path, scale: float) 
         # How far apart overlapping frames still were before the parallax
         # correction (mean optical flow over the overlaps, seam-canvas pixels).
         "seam_flow_px": report.get("deghost", {}).get("main", {}).get("mean_flow_px"),
+        # What is left at the seams themselves after the correction, as blended:
+        # mean flow across the seam lines, and the fraction off by more than 1.5 px.
+        "seam_error_px": report.get("seam_error", {}).get("mean_px"),
+        "seam_broken_frac": report.get("seam_error", {}).get("broken_frac"),
     }
 
 
@@ -133,6 +138,11 @@ def check(name: str, exp: dict, m: dict, cmp: dict | None, report: dict) -> list
         v = m.get("seam_flow_px")
         if v is None or v > e["max_seam_flow_px"]:
             bad.append(f"seam flow {v} px, want <= {e['max_seam_flow_px']}")
+    for k, want in [("seam_error_px", "max_seam_error_px"), ("seam_broken_frac", "max_seam_broken_frac")]:
+        if want in e:
+            v = m.get(k)
+            if v is None or v > e[want]:
+                bad.append(f"{k} {v}, want <= {e[want]}")
     for face, rng in e.get("cube_black", {}).items():
         if not within(m["cube_black"][face], rng):
             bad.append(f"cube face {face} {m['cube_black'][face]:.2f} black, want {rng}")
