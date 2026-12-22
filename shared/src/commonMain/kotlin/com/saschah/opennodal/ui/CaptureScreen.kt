@@ -2,6 +2,7 @@ package com.saschah.opennodal.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -271,9 +272,12 @@ private fun CaptureContent(
                 AnimatedContent(
                     hint,
                     transitionSpec = {
+                        // Unclipped: the size grows from the last hint's, and would cut this one off.
                         (fadeIn(tween(180)) + scaleIn(Motion.bouncy(), initialScale = 0.85f)) togetherWith
-                            (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.9f))
+                            (fadeOut(tween(120)) + scaleOut(tween(120), targetScale = 0.9f)) using
+                            SizeTransform(clip = false)
                     },
+                    contentAlignment = Alignment.Center,
                     label = "hint",
                 ) { (h, alarm) ->
                     if (h != null) {
