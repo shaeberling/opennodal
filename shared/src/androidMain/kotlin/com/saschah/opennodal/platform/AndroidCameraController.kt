@@ -23,10 +23,12 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.ResolutionInfo
 import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -48,20 +50,24 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.common.util.concurrent.ListenableFuture
 import com.saschah.opennodal.math.Intrinsics
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.concurrent.Executors
 import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The back wide camera through CameraX, with Camera2 interop for what CameraX
@@ -80,6 +86,9 @@ class AndroidCameraController(private val context: Context) : CameraController {
     private var provider: ProcessCameraProvider? = null
     private var camera: Camera? = null
     private var imageCapture: ImageCapture? = null
+    /** Where photos come from when the live stream is as large as they are; else [imageCapture]. */
+    @Volatile private var ring: FrameRing? = null
+    private var stillInfo: ResolutionInfo? = null
     private val executor = Executors.newSingleThreadExecutor()
 
     private data class FrameMeta(val exposureNs: Long?, val iso: Int?, val lens: LensState?, val skewNs: Long?)
@@ -207,7 +216,7 @@ class AndroidCameraController(private val context: Context) : CameraController {
             synced = s
             bind(s, owner)
             onDispose {
-                provider?.unbindAll()
+                unbind()
                 synced = null
                 s.close()
             }
@@ -246,7 +255,7 @@ class AndroidCameraController(private val context: Context) : CameraController {
         AndroidView(factory = { view }, modifier = modifier)
         DisposableEffect(owner) {
             bind(view.surfaceProvider, owner)
-            onDispose { provider?.unbindAll() }
+            onDispose { unbind() }
         }
     }
 
@@ -271,8 +280,8 @@ class AndroidCameraController(private val context: Context) : CameraController {
             // so the image keeps up with the guide dots. A fixed range also keeps
             // a dim room from dropping the preview to 15 fps (locked exposure
             // then caps at 1/60 or 1/30 s). Fall back step by step.
-            for (fps in listOf(60, 30, null)) {
-                if (bindWith(p, owner, selector, view, fps)) {
+            for ((fps, live) in listOf(60, 30, null).flatMap { listOf(it to true, it to false) }) {
+                if (bindWith(p, owner, selector, view, fps, live)) {
                     computeSpec()
                     return@addListener
                 }
@@ -292,7 +301,7 @@ class AndroidCameraController(private val context: Context) : CameraController {
      * CONVERGED, and lockForSession makes both LOCKED: the buffer then keeps its three frames from
      * before the lock and hands them out as the next three photos, however long ago that was.
      */
-    private fun bindWith(p: ProcessCameraProvider, owner: LifecycleOwner, selector: CameraSelector, view: Preview.SurfaceProvider, fps: Int?): Boolean {
+    private fun bindWith(p: ProcessCameraProvider, owner: LifecycleOwner, selector: CameraSelector, view: Preview.SurfaceProvider, fps: Int?, live: Boolean): Boolean {
         val aspect = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build())
@@ -318,18 +327,53 @@ class AndroidCameraController(private val context: Context) : CameraController {
             .setCaptureRequestOption(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
             .setSessionCaptureCallback(captureCallback)
         val ic = captureBuilder.build()
+        val analysis = if (live) liveStills(aspect) else null
         return try {
-            p.unbindAll()
-            camera = p.bindToLifecycle(owner, selector, preview, ic)
-            imageCapture = ic
-            bound = "bound at ${fps?.let { "$it fps" } ?: "the default frame rate"}"
+            unbind()
+            camera = p.bindToLifecycle(owner, selector, preview, analysis ?: ic)
+            if (analysis != null) {
+                val size = analysis.resolutionInfo?.resolution
+                if (size == null || size.width * size.height < MIN_LIVE_PIXELS) {
+                    Platform.log("Camera", "live stream of only $size: photos are asked for one by one")
+                    unbind()
+                    return false
+                }
+                ring = FrameRing().also { analysis.setAnalyzer(ringExecutor, it) }
+                imageCapture = null
+            } else imageCapture = ic
+            stillInfo = analysis?.resolutionInfo ?: ic.resolutionInfo
+            bound = "bound at ${fps?.let { "$it fps" } ?: "the default frame rate"}, " +
+                (if (analysis != null) "photos from the live stream" else "photos on request") + " ${stillInfo?.resolution}"
             Platform.log("Camera", bound)
             probeDynamicRange(p, selector)
             true
         } catch (e: Exception) {
-            Platform.log("Camera", "bind at fps=$fps failed: $e")
+            Platform.log("Camera", "bind at fps=$fps, live=$live failed: $e")
             false
         }
+    }
+
+    /** Every frame at full size. The queue is as deep as the ring needs; blocking, so none is thrown away before it. */
+    private fun liveStills(aspect: AspectRatioStrategy): ImageAnalysis {
+        val b = ImageAnalysis.Builder()
+            .setResolutionSelector(
+                ResolutionSelector.Builder()
+                    .setAspectRatioStrategy(aspect)
+                    .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                    .build()
+            )
+            .setTargetRotation(Surface.ROTATION_0)
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_BLOCK_PRODUCER)
+            .setImageQueueDepth(FrameRing.DEPTH)
+        return b.build()
+    }
+
+    private val ringExecutor = Executors.newSingleThreadExecutor()
+
+    private fun unbind() {
+        ring?.close()
+        ring = null
+        provider?.unbindAll()
     }
 
     /**
@@ -373,9 +417,8 @@ class AndroidCameraController(private val context: Context) : CameraController {
 
     private fun computeSpec() {
         val cam = camera ?: return
-        val ic = imageCapture ?: return
         val c2 = Camera2CameraInfo.from(cam.cameraInfo)
-        val res = ic.resolutionInfo
+        val res = stillInfo
         val buffer: Size = res?.resolution ?: Size(4000, 3000)
         val rotation = res?.rotationDegrees ?: 90
         val (w, h) = if (rotation % 180 != 0) buffer.height to buffer.width else buffer.width to buffer.height
@@ -420,7 +463,7 @@ class AndroidCameraController(private val context: Context) : CameraController {
         // The preview's capture results carry the live focal length within a
         // frame or two; only without them does the static calibration stand.
         android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            if (specState.value == null) specState.value = staticSpec
+            if (specState.value == null) specState.value = staticSpec?.let { it.copy(intrinsics = it.intrinsics.copy(focalPx = it.intrinsics.focalPx * focalScale)) }
         }, 1500)
     }
 
@@ -431,7 +474,7 @@ class AndroidCameraController(private val context: Context) : CameraController {
         if (crop.width() <= 0 || crop.height() <= 0) return null
         // A stream shows the largest centred part of the crop region with its own aspect, scaled.
         val s = maxOf(out.width.toDouble() / crop.width(), out.height.toDouble() / crop.height())
-        return l.fx * s
+        return l.fx * s * focalScale
     }
 
     private fun onLiveLens(l: LensState) {
@@ -443,6 +486,27 @@ class AndroidCameraController(private val context: Context) : CameraController {
             Platform.log("Camera", "live focal $f px (static ${base.intrinsics.focalPx}); $l")
         }
         specState.value = base.copy(intrinsics = base.intrinsics.copy(focalPx = f), intrinsicsSource = LIVE)
+    }
+
+    /** Only with frames and motion on one clock can a frame's orientation be told. */
+    override val lens: LensId?
+        get() = staticSpec?.takeIf { it.timestampSource == "realtime" && synced != null }?.let {
+            val k = it.intrinsics
+            LensId("${it.focalMm} mm, ${k.focalPx.roundToInt()} px in ${k.width}x${k.height}", Build.VERSION.INCREMENTAL)
+        }
+
+    @Volatile private var scaleOfFocal = 1.0
+    override var focalScale: Double
+        get() = scaleOfFocal
+        set(value) {
+            val change = value / scaleOfFocal
+            scaleOfFocal = value
+            specState.value = specState.value?.let { it.copy(intrinsics = it.intrinsics.copy(focalPx = it.intrinsics.focalPx * change)) }
+        }
+
+    override suspend fun grayFrame(): GrayFrame? {
+        val f = (if (Build.VERSION.SDK_INT >= 29) synced?.gray() else null) ?: return null
+        return GrayFrame(f.tNs + ((lastExposureNs ?: 0L) + (lastSkewNs ?: 0L)) / 2, f.width, f.height, f.pixels)
     }
 
     override suspend fun lockForSession(adaptiveExposure: Boolean) {
@@ -489,7 +553,74 @@ class AndroidCameraController(private val context: Context) : CameraController {
         return CapturedFrame(Platform.nowNs(), error = "the camera only gives old photos")
     }
 
+    override suspend fun captureAt(path: String, atNs: Long, cost: (tNs: Long) -> Double): CapturedFrame {
+        if (ring == null || staticSpec?.timestampSource != "realtime") return capture(path)
+        return fromRing(path, atNs - RING_BACK_NS, atNs, cost)
+    }
+
+    /** The best frame exposed from [fromNs] on, once those up to [untilNs] are in. */
+    private suspend fun fromRing(path: String, fromNs: Long, untilNs: Long, cost: (tNs: Long) -> Double): CapturedFrame =
+        withContext(Dispatchers.IO) {
+            val half = (lastExposureNs ?: 0L) / 2
+            val still = ring?.take(fromNs, untilNs, 500) { cost(it + half) }
+                ?: return@withContext CapturedFrame(Platform.nowNs(), error = "no camera frame")
+            // The frame's own metadata comes separately, now and then after it.
+            var meta: FrameMeta? = null
+            for (i in 0 until 20) {
+                meta = synchronized(results) { results[still.tsNs] }
+                if (meta != null) break
+                delay(10)
+            }
+            try {
+                File(path).writeBytes(still.jpeg(95))
+                writeExif(path, still.rotation, meta)
+                described(still.tsNs, meta)
+            } catch (e: Exception) {
+                CapturedFrame(still.tsNs, error = e.toString())
+            }
+        }
+
+    /** What the camera would have written into its own JPEG. */
+    private fun writeExif(path: String, rotation: Int, meta: FrameMeta?) {
+        val x = ExifInterface(path)
+        x.setAttribute(
+            ExifInterface.TAG_ORIENTATION,
+            when (rotation) {
+                90 -> ExifInterface.ORIENTATION_ROTATE_90
+                180 -> ExifInterface.ORIENTATION_ROTATE_180
+                270 -> ExifInterface.ORIENTATION_ROTATE_270
+                else -> ExifInterface.ORIENTATION_NORMAL
+            }.toString(),
+        )
+        x.setAttribute(ExifInterface.TAG_MAKE, Build.MANUFACTURER)
+        x.setAttribute(ExifInterface.TAG_MODEL, Build.MODEL)
+        x.setAttribute(
+            ExifInterface.TAG_DATETIME_ORIGINAL,
+            java.text.SimpleDateFormat("yyyy:MM:dd HH:mm:ss", java.util.Locale.US).format(java.util.Date()),
+        )
+        meta?.exposureNs?.let { x.setAttribute(ExifInterface.TAG_EXPOSURE_TIME, (it / 1e9).toString()) }
+        meta?.iso?.let { x.setAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, it.toString()) }
+        staticSpec?.focalMm?.let { x.setAttribute(ExifInterface.TAG_FOCAL_LENGTH, "${(it * 1000).roundToInt()}/1000") }
+        x.saveAttributes()
+    }
+
+    private fun described(ts: Long, meta: FrameMeta?): CapturedFrame {
+        val exp = meta?.exposureNs
+        return CapturedFrame(
+            ts + (exp ?: 0L) / 2, exp?.let { it / 1e9 }, meta?.iso?.toDouble(),
+            focalPx = meta?.lens?.let { outputFocal(it) }, lens = meta?.lens?.toString(),
+            readoutS = meta?.skewNs?.takeIf { it > 0 }?.let { it / 1e9 },
+            focusDiopters = meta?.lens?.focusDiopters?.toDouble(),
+        )
+    }
+
     private suspend fun takeOne(path: String): CapturedFrame {
+        if (ring != null) {
+            val now = android.os.SystemClock.elapsedRealtimeNanos()
+            val realtime = staticSpec?.timestampSource == "realtime"
+            // The newest frame, or the first from now on if the clocks compare.
+            return fromRing(path, if (realtime) now else 0L, if (realtime) now else 0L) { -it.toDouble() }
+        }
         val ic = imageCapture ?: return CapturedFrame(Platform.nowNs(), error = "camera not ready")
         return suspendCancellableCoroutine { cont ->
             ic.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
@@ -503,13 +634,7 @@ class AndroidCameraController(private val context: Context) : CameraController {
                         val meta = synchronized(results) {
                             results[ts] ?: results.entries.minByOrNull { abs(it.key - ts) }?.takeIf { abs(it.key - ts) < 20_000_000L }?.value
                         }
-                        val exp = meta?.exposureNs
-                        CapturedFrame(
-                            ts + (exp ?: 0L) / 2, exp?.let { it / 1e9 }, meta?.iso?.toDouble(),
-                            focalPx = meta?.lens?.let { outputFocal(it) }, lens = meta?.lens?.toString(),
-                            readoutS = meta?.skewNs?.takeIf { it > 0 }?.let { it / 1e9 },
-                            focusDiopters = meta?.lens?.focusDiopters?.toDouble(),
-                        )
+                        described(ts, meta)
                     } catch (e: Exception) {
                         CapturedFrame(ts, error = e.toString())
                     } finally {
@@ -530,14 +655,19 @@ class AndroidCameraController(private val context: Context) : CameraController {
         /** A camera may expose a photo a few frames before the request reaches it, not more. */
         const val MAX_EARLY_NS = 300_000_000L
         const val MAX_TAKES = 5
+        /** How long before the shutter fired a photo may have been exposed: by then the phone was already still. */
+        const val RING_BACK_NS = 100_000_000L
+        /** A live stream smaller than this is no match for the photos a camera takes on request. */
+        const val MIN_LIVE_PIXELS = 7_500_000
     }
 
     override fun release() {
         try {
-            provider?.unbindAll()
+            unbind()
         } catch (e: Exception) {
         }
         executor.shutdown()
+        ringExecutor.shutdown()
     }
 }
 

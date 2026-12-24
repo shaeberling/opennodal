@@ -283,3 +283,60 @@ int os_register_pair_ex(const char* frame_a, const double q_a[4], const char* fr
     return OS_ERR_INTERNAL;
   }
 }
+
+int os_measure_focal(const uint8_t* gray_a, const double q_a[4], const uint8_t* gray_b, const double q_b[4],
+                     int width, int height, double focal_px, double* scale) {
+  if (!gray_a || !gray_b || !q_a || !q_b || !scale || width <= 0 || height <= 0 || focal_px <= 0) return OS_ERR_ARGS;
+  *scale = 1;
+  try {
+    const Vec2 c((width - 1) / 2.0, (height - 1) / 2.0);
+    auto sift = createSiftExtractor(1500);
+    RegFrame A, B;
+    for (auto [gray, F] : {std::make_pair(gray_a, &A), std::make_pair(gray_b, &B)}) {
+      std::vector<cv::KeyPoint> kps;
+      sift->detect(cv::Mat(height, width, CV_8UC1, const_cast<uint8_t*>(gray)), kps, F->desc);
+      F->fullSize = cv::Size(width, height);
+      for (const auto& k : kps) F->pts.emplace_back(k.pt.x, k.pt.y);
+    }
+    if (A.pts.size() < 20 || B.pts.size() < 20) return 0;
+    const auto m = matchGlobal(A, B, 0.75);
+    if (m.size() < 20) return 0;
+    const Mat3 Rba = worldFromCamera(Quat(q_b[0], q_b[1], q_b[2], q_b[3])).transpose() *
+                     worldFromCamera(Quat(q_a[0], q_a[1], q_a[2], q_a[3]));
+    // The focal length most matches agree on, each voting by how near the turn
+    // puts it to its partner. Not a mean: wrong matches and near things that
+    // moved by parallax then have no say.
+    const double sigma = 0.004 * std::max(width, height);
+    auto votes = [&](double f, int* close) {
+      double sum = 0;
+      if (close) *close = 0;
+      for (auto [i, j] : m) {
+        const Vec2 a = A.pts[i] - c, b = B.pts[j] - c;
+        const Vec3 p = Rba * Vec3(a.x() / f, a.y() / f, 1);
+        if (p.z() <= 0.1) continue;
+        const double e2 = (Vec2(p.x() / p.z(), p.y() / p.z()) * f - b).squaredNorm() / (sigma * sigma);
+        sum += std::exp(-0.5 * e2);
+        if (close && e2 < 9) ++*close;
+      }
+      return sum;
+    };
+    const double lo = 0.6, hi = 1.9, step = 1.005;
+    double best = 1, bestVotes = -1;
+    for (double s = lo; s <= hi; s *= step) {
+      const double v = votes(s * focal_px, nullptr);
+      if (v > bestVotes) {
+        bestVotes = v;
+        best = s;
+      }
+    }
+    // At the end of the range the real one lies beyond it, or there is none (no turn).
+    if (best < lo * 1.03 || best > hi / 1.03) return 0;
+    int close = 0;
+    votes(best * focal_px, &close);
+    if (close < 15 || close < 0.35 * m.size()) return 0;
+    *scale = best;
+    return close;
+  } catch (...) {
+    return OS_ERR_INTERNAL;
+  }
+}

@@ -120,6 +120,11 @@ result (`intrinsics_source: capture_result`), scaled to the frame: it follows fo
 Pro XL the static characteristic (`lens_intrinsic_calibration`, 2857 px) was 2–14 % short of the
 per-frame values (2920 px focused far, 3249 px at 12 cm). The static value is only the fallback.
 
+Some phones report a wider view than their pictures show. Before the first capture the Android app
+turns its preview against the gyro (`FocalMeter`, `os_measure_focal`); when the two are more than 15 %
+apart, every reported focal length is multiplied by the measured factor (`intrinsics_source: measured`,
+the factor is in log.txt).
+
 | Field | Required | Meaning |
 | --- | --- | --- |
 | `camera.image_width/height` | yes | upright portrait frame size in pixels |

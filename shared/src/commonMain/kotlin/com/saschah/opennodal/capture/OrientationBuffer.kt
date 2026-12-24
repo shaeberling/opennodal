@@ -74,6 +74,13 @@ class OrientationBuffer(private val capacity: Int = 1024) {
         Quaternion.slerp(quats[a]!!, quats[b]!!, t)
     }
 
+    /** Angular speed in rad/s around [tNs]; null where the buffer does not reach. */
+    fun rateAt(tNs: Long, windowNs: Long = 20_000_000L): Double? {
+        val a = at(tNs - windowNs / 2, 0L) ?: return null
+        val b = at(tNs + windowNs / 2, 5_000_000L) ?: return null
+        return Quaternion.angle(a, b) / (windowNs / 1e9)
+    }
+
     /** Angular speed in rad/s over roughly the last [windowNs], or null with too little history. */
     fun angularRate(windowNs: Long = 60_000_000L): Double? = lock.withLock {
         if (size < 2) return@withLock null

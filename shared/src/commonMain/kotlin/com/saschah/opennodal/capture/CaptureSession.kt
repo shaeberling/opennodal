@@ -28,6 +28,7 @@ import com.saschah.opennodal.settings.Settings
 import okio.Path.Companion.toPath
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -145,7 +146,9 @@ class CaptureSession(
     var targets: List<GuideTarget> = emptyList()
         private set
     private var activeTargets: Set<Int> = emptySet()
-    private var locked = false
+    @kotlin.concurrent.Volatile private var locked = false
+    /** The camera is being locked or unlocked. Only the sensor thread and [takeFrame] (with the shutter busy) start it. */
+    @kotlin.concurrent.Volatile private var locking: Job? = null
     private var started = false
     private val retakeOnly: Set<Int>? = retakeTargets?.toSet()
 
@@ -215,6 +218,7 @@ class CaptureSession(
             "Capture", "begin: app $APP_VERSION core ${core.version} on ${Platform.make} ${Platform.model}" +
                 (if (camera.isSimulated) " (simulated camera)" else "") +
                 "; frame ${k.width}x${k.height} f=${k.focalPx} c=(${k.cx}, ${k.cy}) from ${spec.intrinsicsSource}" +
+                (if (camera.focalScale != 1.0) " times ${camera.focalScale}, measured on the preview" else "") +
                 ", focal ${spec.focalMm} mm (35 mm: ${spec.focal35mm}), timestamps ${spec.timestampSource}" +
                 "; plan v${info?.session?.plan?.version} hfov=$hfov vfov=$vfov overlap=${info?.session?.plan?.overlap} " +
                 "zenith=${info?.session?.plan?.zenithShots} nadir=${info?.session?.plan?.nadirShots}: " +
@@ -236,7 +240,7 @@ class CaptureSession(
             appVersion = APP_VERSION,
             camera = SessionCamera(
                 imageWidth = k.width, imageHeight = k.height, focalPx = k.focalPx,
-                cx = k.cx, cy = k.cy, intrinsicsSource = spec.intrinsicsSource,
+                cx = k.cx, cy = k.cy, intrinsicsSource = if (camera.focalScale == 1.0) spec.intrinsicsSource else "measured",
                 focalMm = spec.focalMm, focal35mm = spec.focal35mm, timestampSource = spec.timestampSource,
             ),
             plan = SessionPlan(hfov, vfov, settings.overlap, settings.zenithShots, settings.nadirShots, OS_PLAN_VERSION),
@@ -260,11 +264,33 @@ class CaptureSession(
         val rate = corrected.angularRate() ?: 0.0
         val g = shutter.update(s.tNs, qc, rate, unfilled())
         state.value = state.value.copy(guide = g, orientation = qc)
+        lockAhead(g)
         if (g.fire && g.nearest != null) {
             shutter.busy = true
             firedAt = g.rateRadPerS to g.maxRateRadPerS
             val target = g.nearest.index
-            scope.launch { takeFrame(target) }
+            scope.launch { takeFrame(target, s.tNs) }
+        }
+    }
+
+    /**
+     * Metering, focusing and locking take up to a second or more. Done after the shutter fired, the
+     * first photo was of wherever the phone pointed by then; so the camera locks halfway through the
+     * first countdown, and the shutter waits for it. Leaving the target without a photo unlocks it.
+     */
+    private fun lockAhead(g: GuideState) {
+        shutter.armed = locked
+        if (shutter.busy || g.fire || locking?.isActive == true) return
+        if (!locked && g.holdProgress >= 0.5f) {
+            locking = scope.launch {
+                camera.lockForSession(settings.adaptiveExposure)
+                // Until the frames at hand are ones taken with the lock.
+                delay(LOCK_SETTLE_MS)
+                locked = true
+            }
+        } else if (locked && g.holdProgress == 0f && (info?.session?.frames?.size ?: 0) <= runStart) {
+            locked = false
+            locking = scope.launch { camera.unlockForSession() }
         }
     }
 
@@ -284,21 +310,25 @@ class CaptureSession(
         scope.launch { takeFrame(target.index) }
     }
 
-    private suspend fun takeFrame(target: Int) {
+    /** [firedNs]: when the auto-shutter fired, the moment to have a photo of; null: now. */
+    private suspend fun takeFrame(target: Int, firedNs: Long? = null) {
         state.value = state.value.copy(capturing = true)
         try {
             val current = info ?: return
+            locking?.join()
             if (!locked) {
                 camera.lockForSession(settings.adaptiveExposure)
+                delay(LOCK_SETTLE_MS)
                 locked = true
             }
+            val atNs = firedNs ?: Platform.nowNs()
             val n = current.session.frames.size + 1
             val number = maxOf(lastNumber, current.session.frames.size) + 1
             lastNumber = number
             val rel = SessionStore.frameName(number)
             val path = (current.dir / rel).toString()
             if (n == runStart + 1) camera.diagnostics()?.let { log("Camera", it) }
-            val shot = captureSharp(path, target, n)
+            val shot = captureSharp(path, target, n, atNs)
             if (!shot.ok) {
                 log("Capture", "frame $n (target $target) failed: ${shot.error}")
                 state.value = state.value.copy(message = "Capture failed: ${shot.error}")
@@ -316,7 +346,7 @@ class CaptureSession(
                     "q=${q.toArray().joinToString(",") { it.toFloat().toString() }}" +
                     (if (interpolated == null) " (orientation NOT interpolated: latest sample)" else "") +
                     " yaw correction ${drift.yawError(shot.tNs).deg()} deg, off target ${aim?.deg()} deg" +
-                    ", latency ${(Platform.nowNs() - shot.tNs) / 1_000_000} ms" +
+                    ", exposed ${(shot.tNs - atNs) / 1_000_000} ms after the shutter, saved after ${(Platform.nowNs() - atNs) / 1_000_000} ms" +
                     (shot.readoutS?.let { "; readout ${(it * 1e4).toInt() / 10.0} ms" } ?: "") +
                     (fired?.let { (rate, limit) ->
                         "; shutter at ${rate.deg(1)} deg/s (allowed ${limit.deg(1)})" +
@@ -337,7 +367,7 @@ class CaptureSession(
                 val focal = shot.focalPx
                 val cam = if (latest.session.frames.isEmpty() && focal != null && kotlin.math.abs(focal / cam0.focalPx - 1) > 0.001) {
                     log("Capture", "session focal ${cam0.focalPx} -> $focal px (this frame's capture result)")
-                    cam0.copy(focalPx = focal, intrinsicsSource = "capture_result")
+                    cam0.copy(focalPx = focal, intrinsicsSource = if (camera.focalScale == 1.0) "capture_result" else "measured")
                 } else cam0
                 val s = latest.session.copy(
                     camera = cam,
@@ -392,8 +422,11 @@ class CaptureSession(
      * leaves the target, will not hold stiller than the photo it has, or the
      * capture is being finished, so there is always a photo.
      */
-    private suspend fun captureSharp(path: String, target: Int, n: Int): CapturedFrame {
-        var best = camera.capture(path)
+    private suspend fun captureSharp(path: String, target: Int, n: Int, atNs: Long): CapturedFrame {
+        // The stillest of the frames up to the shutter; among equals, the nearest to it.
+        var best = camera.captureAt(path, atNs) { t ->
+            (buffer.rateAt(t) ?: 1.0) * 180 / kotlin.math.PI + kotlin.math.abs(t - atNs) / 100e6
+        }
         if (!best.ok) return best
         var bestBlur = blurOf(best) ?: return best
         val first = bestBlur
@@ -681,6 +714,8 @@ class CaptureSession(
     private fun List<Double>.toQuaternion() = Quaternion(this[0], this[1], this[2], this[3])
 
     private companion object {
+        /** From the lock until every frame at hand has it. */
+        const val LOCK_SETTLE_MS = 200L
         /** A registration with more parallax than this does not measure the gyro. */
         const val DRIFT_MAX_PARALLAX_DEG = 1.0
         /** The parallax check's search window: both orientations come from the IMU, seconds apart. */

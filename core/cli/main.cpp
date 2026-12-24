@@ -8,6 +8,7 @@
 int cmdSynth(int argc, char** argv);
 int cmdEval(int argc, char** argv);
 int cmdRegister(int argc, char** argv);
+int cmdFov(int argc, char** argv);
 
 static int cmdPlan(int argc, char** argv) {
   double hfov = argc > 0 ? atof(argv[0]) : 54, vfov = argc > 1 ? atof(argv[1]) : 69;
@@ -80,6 +81,7 @@ int main(int argc, char** argv) {
   if (c == "eval") return cmdEval(argc - 2, argv + 2);
   if (c == "cube") return cmdCube(argc - 2, argv + 2);
   if (c == "register") return cmdRegister(argc - 2, argv + 2);
+  if (c == "fov") return cmdFov(argc - 2, argv + 2);
   if (c == "--version") { printf("%s\n", os_version()); return 0; }
   return usage();
 }

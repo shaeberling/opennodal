@@ -62,6 +62,12 @@ data class CameraSpec(
     val timestampSource: String,
 )
 
+/** A small upright preview picture, 8-bit gray, row by row. [tNs]: mid-exposure of its middle row, on the [Platform.nowNs] clock. */
+class GrayFrame(val tNs: Long, val width: Int, val height: Int, val pixels: ByteArray)
+
+/** Which lens, reporting what ([key]), under which system software ([build]). */
+data class LensId(val key: String, val build: String)
+
 data class CapturedFrame(
     /** Exposure midpoint, on the [Platform.nowNs] clock. */
     val tNs: Long,
@@ -86,6 +92,14 @@ interface CameraController {
     val spec: StateFlow<CameraSpec?>
     @Composable
     fun Preview(modifier: Modifier)
+    /** The lens in use, once open; null when its field of view cannot be checked here ([grayFrame]). */
+    val lens: LensId? get() = null
+    /** Factor on every focal length the camera reports, for a phone that reports it wrong. [spec] and the photos follow it. */
+    var focalScale: Double
+        get() = 1.0
+        set(_) {}
+    /** The next preview frame, small and gray; null if there is none. */
+    suspend fun grayFrame(): GrayFrame? = null
     /** Meter where the camera points, then lock focus, white balance and (unless adaptive) exposure. */
     suspend fun lockForSession(adaptiveExposure: Boolean)
     /** Back to continuous focus, exposure and white balance (the first frame was undone). */
@@ -106,6 +120,11 @@ interface CameraController {
     fun diagnostics(): String? = null
     /** Takes one frame and writes it to [path] as JPEG. */
     suspend fun capture(path: String): CapturedFrame
+    /**
+     * A photo of the moment [atNs] rather than of now, where the camera keeps its last frames: of
+     * those up to then, the one with the lowest [cost] of its mid-exposure time.
+     */
+    suspend fun captureAt(path: String, atNs: Long, cost: (tNs: Long) -> Double): CapturedFrame = capture(path)
     fun release()
 }
 

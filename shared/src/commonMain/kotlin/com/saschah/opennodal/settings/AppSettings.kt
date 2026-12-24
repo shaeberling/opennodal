@@ -1,5 +1,6 @@
 package com.saschah.opennodal.settings
 
+import com.saschah.opennodal.platform.LensId
 import com.saschah.opennodal.session.SessionJson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -7,6 +8,20 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import okio.FileSystem
 import okio.Path
+
+/** The outcome of checking the camera's field of view against its pictures. */
+@Serializable
+data class LensCheck(
+    val key: String,
+    val build: String,
+    /** Factor on the reported focal length; 1 when the camera had it right. */
+    val scale: Double,
+    /** Horizontal field of view the camera reported, degrees. */
+    @SerialName("reported_deg") val reportedDeg: Double,
+) {
+    /** A correction only holds until the next system update, which may bring the phone's own. */
+    fun fits(lens: LensId) = key == lens.key && (scale == 1.0 || build == lens.build)
+}
 
 @Serializable
 data class Settings(
@@ -24,6 +39,8 @@ data class Settings(
     @SerialName("high_quality") val highQuality: Boolean = false,
     /** The gallery shows spheres as little planets instead of flat panoramas. */
     @SerialName("gallery_planets") val galleryPlanets: Boolean = false,
+    /** null = not checked yet: the next capture starts with it. */
+    @SerialName("lens_check") val lensCheck: LensCheck? = null,
 )
 
 /** Settings in a small JSON file beside the sessions. */

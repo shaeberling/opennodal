@@ -163,6 +163,20 @@ JNIEXPORT jdoubleArray JNICALL JNI_FN(registerPair)(JNIEnv* env, jclass, jstring
   return r;
 }
 
+// The factor on focalPx, or 0 when the pictures cannot tell.
+JNIEXPORT jdouble JNICALL JNI_FN(measureFocal)(JNIEnv* env, jclass, jbyteArray grayA, jdoubleArray qA, jbyteArray grayB,
+                                               jdoubleArray qB, jint width, jint height, jdouble focalPx) {
+  const jsize n = width * height;
+  if (n <= 0 || env->GetArrayLength(grayA) < n || env->GetArrayLength(grayB) < n) return 0;
+  std::vector<uint8_t> ga(n), gb(n);
+  env->GetByteArrayRegion(grayA, 0, n, reinterpret_cast<jbyte*>(ga.data()));
+  env->GetByteArrayRegion(grayB, 0, n, reinterpret_cast<jbyte*>(gb.data()));
+  double a[4], b[4], scale = 0;
+  env->GetDoubleArrayRegion(qA, 0, 4, a);
+  env->GetDoubleArrayRegion(qB, 0, 4, b);
+  return os_measure_focal(ga.data(), a, gb.data(), b, width, height, focalPx, &scale) > 0 ? scale : 0;
+}
+
 JNIEXPORT jlong JNICALL JNI_FN(simOpen)(JNIEnv* env, jclass, jstring path, jint width, jint height,
                                         jdouble hfov, jdouble vignetting, jdouble noise,
                                         jint quality) {

@@ -58,6 +58,10 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.saschah.opennodal.capture.CaptureSession
+import com.saschah.opennodal.capture.FocalMeter
+import com.saschah.opennodal.capture.FocalProgress
+import com.saschah.opennodal.capture.measureFocal
+import com.saschah.opennodal.settings.LensCheck
 import com.saschah.opennodal.capture.CaptureUiState
 import com.saschah.opennodal.capture.LockedCamera
 import com.saschah.opennodal.capture.ParallaxTip
@@ -166,9 +170,37 @@ private fun CaptureContent(
             camera.release()
         }
     }
-    LaunchedEffect(spec, session) {
-        val s = spec ?: return@LaunchedEffect
+    // The first time with this camera, its field of view is checked before the targets, which
+    // depend on it, are placed.
+    var lensReady by remember { mutableStateOf(false) }
+    // The session whose targets are there: they are no state, and nothing else may recompose the screen for them.
+    var begun by remember { mutableStateOf<CaptureSession?>(null) }
+    var measuring by remember { mutableStateOf<FocalProgress?>(null) }
+    LaunchedEffect(spec != null, showOnboarding) {
+        if (lensReady || showOnboarding) return@LaunchedEffect
+        val reported = spec?.intrinsics ?: return@LaunchedEffect
+        val lens = camera.lens
+        if (lens != null && orientation.available && !launch.autopilot) {
+            var check = settings.lensCheck?.takeIf { it.fits(lens) }
+            if (check == null) {
+                measuring = FocalProgress(0f, false)
+                val scale = withContext(Dispatchers.Default) { measureFocal(graph.core, camera, orientation) { measuring = it } }
+                measuring = null
+                if (scale != null) {
+                    check = LensCheck(lens.key, lens.build, FocalMeter.correction(scale), reported.hfovRad * 180 / PI)
+                    graph.settings.update { it.copy(lensCheck = check) }
+                }
+            }
+            check?.let { camera.focalScale = it.scale }
+        }
+        lensReady = true
+    }
+    LaunchedEffect(spec, session, lensReady) {
+        if (!lensReady) return@LaunchedEffect
+        // Not [spec]: that may still be the one from before the check.
+        val s = camera.spec.value ?: return@LaunchedEffect
         withContext(Dispatchers.Default) { session.begin(s) }
+        begun = session
         if (launch.autopilot && rig != null) {
             rig.startAutopilot({ session.unfilled() }, { session.ui.value.orientation }) {
                 scope.launch {
@@ -223,7 +255,7 @@ private fun CaptureContent(
         val k = spec?.intrinsics
         if (k != null) {
             CaptureOverlay(
-                live, ui, session.targets, k,
+                live, ui, if (begun === session) session.targets else emptyList(), k,
                 viewOrientation = { camera.previewTimeNs?.let { session.orientationAt(it) } },
                 quarterTurns = { camera.previewQuarterTurns },
                 bottom = { drawerTop },
@@ -271,7 +303,7 @@ private fun CaptureContent(
             // The hint, then the drawer.
             Box(Modifier.fillMaxWidth().height(44.dp), contentAlignment = Alignment.Center) {
                 AnimatedContent(
-                    hint,
+                    measuring?.let { measuringHint(it) } ?: hint,
                     transitionSpec = {
                         // Unclipped: the size grows from the last hint's, and would cut this one off.
                         (fadeIn(tween(180)) + scaleIn(Motion.bouncy(), initialScale = 0.85f)) togetherWith
@@ -290,8 +322,8 @@ private fun CaptureContent(
             }
             CaptureDrawer(
                 ui = ui,
-                targets = session.targets,
-                total = session.totalTargets,
+                targets = if (begun === session) session.targets else emptyList(),
+                total = if (begun === session) session.totalTargets else 0,
                 intrinsics = k,
                 settings = settings,
                 live = live,
@@ -376,6 +408,10 @@ private fun formatFocus(diopters: Double): String {
 
 /** Without what moves with the phone. */
 private fun CaptureUiState.still() = copy(guide = null, orientation = null)
+
+private fun measuringHint(p: FocalProgress): Pair<String?, Boolean> =
+    if (p.tooFast) "Turn slower" to false
+    else (if (p.done == 0f) "Turn slowly in a circle" else "Checking the lens · ${(p.done * 10).toInt() * 10}%") to false
 
 private fun hintFor(ui: CaptureUiState, total: Int): String? {
     val g = ui.guide ?: return null

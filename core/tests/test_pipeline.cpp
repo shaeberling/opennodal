@@ -91,6 +91,37 @@ TEST(register_pair_recovers_rotation_through_imu_drift) {
   std::filesystem::remove_all(dir);
 }
 
+TEST(focal_is_measured_from_a_turn) {
+  std::string scene = std::string(OPENNODAL_TESTDATA) + "/scenes/canary_wharf.jpg";
+  if (!std::filesystem::exists(scene)) return;
+  os_sim_options o{};
+  o.width = 480, o.height = 640, o.hfov_deg = 45;
+  os_sim* sim = os_sim_open(scene.c_str(), &o);
+  CHECK(sim != nullptr);
+  const double real = 240 / std::tan(os::deg2rad(22.5));
+  auto shot = [&](double yaw, double q[4]) {
+    const os::Quat r = os::Quat(Eigen::AngleAxisd(os::deg2rad(yaw), os::Vec3::UnitZ())) *
+                       os::Quat(Eigen::AngleAxisd(os::deg2rad(90.0), os::Vec3::UnitX()));
+    q[0] = r.w(), q[1] = r.x(), q[2] = r.y(), q[3] = r.z();
+    std::vector<uint8_t> rgba(480 * 640 * 4), gray(480 * 640);
+    CHECK(os_sim_render_rgba(sim, q, 1, 480, 640, rgba.data()) == OS_OK);
+    for (size_t i = 0; i < gray.size(); ++i) gray[i] = (rgba[4 * i] + 2 * rgba[4 * i + 1] + rgba[4 * i + 2]) / 4;
+    return gray;
+  };
+  double qa[4], qb[4], scale = 0;
+  const auto a = shot(0, qa), b = shot(15, qb);
+  // What the camera reports against what it has: right, too wide, too narrow.
+  for (double reported : {1.0, 0.73, 1.3}) {
+    const int n = os_measure_focal(a.data(), qa, b.data(), qb, 480, 640, real * reported, &scale);
+    std::fprintf(stderr, "  reported %.2f: scale %.3f from %d matches\n", reported, scale, n);
+    CHECK(n >= 15);
+    CHECK(std::abs(scale * reported - 1) < 0.01);
+  }
+  // Without a turn nothing can be told.
+  CHECK(os_measure_focal(a.data(), qa, a.data(), qa, 480, 640, real, &scale) == 0 || std::abs(scale - 1) < 1e-9);
+  os_sim_close(sim);
+}
+
 // Three shots of the same view (a manual shutter pressed without turning, or an
 // emulator whose camera cannot move): no rotation between frames leaves the focal
 // length unobservable, and the bundle once ran it off to 8e9 px and failed in

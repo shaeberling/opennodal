@@ -170,6 +170,19 @@ typedef struct {
 int os_register_pair_ex(const char* frame_a, const double q_a[4], const char* frame_b, const double q_b_in[4],
                         int width, int height, double focal_px, double window_deg, os_registration* out);
 
+/**
+ * How far the camera's focal length is from what it reports, from two pictures
+ * and how the phone turned between them: scale * focal_px fits the pictures.
+ * gray_*: upright 8-bit images, row by row, a few hundred pixels wide; q_*:
+ * world_from_device (w x y z); focal_px: the reported one, in their pixels.
+ * Turns of 8 to 30 degrees work best. One pair can be 10 % off, and a lens
+ * swung sideways along with the turn reads long by its path over the distance:
+ * take the median of several pairs.
+ * Returns the matches that agree on *scale (0.6 to 1.9); 0 = could not tell.
+ */
+int os_measure_focal(const uint8_t* gray_a, const double q_a[4], const uint8_t* gray_b, const double q_b[4],
+                     int width, int height, double focal_px, double* scale);
+
 /* ------------------------------------------------------------------------ */
 /* Simulated camera (desktop tests, emulator / simulator demo mode)          */
 /* ------------------------------------------------------------------------ */

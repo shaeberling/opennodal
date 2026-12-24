@@ -98,7 +98,7 @@ if(APPLE AND _mobile)
 endif()
 
 if(OPENNODAL_BUILD_TOOLS)
-  add_executable(opennodal cli/main.cpp cli/synth.cpp cli/eval.cpp cli/register.cpp)
+  add_executable(opennodal cli/main.cpp cli/synth.cpp cli/eval.cpp cli/register.cpp cli/fov.cpp)
   target_include_directories(opennodal PRIVATE src ${OPENNODAL_ROOT}/third_party/eigen ${OPENNODAL_ROOT}/third_party/nlohmann)
   target_compile_definitions(opennodal PRIVATE EIGEN_MPL2_ONLY)
   target_link_libraries(opennodal PRIVATE opennodal_core)

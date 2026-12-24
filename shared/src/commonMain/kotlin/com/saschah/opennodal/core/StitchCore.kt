@@ -1,6 +1,7 @@
 package com.saschah.opennodal.core
 
 import com.saschah.opennodal.math.Quaternion
+import com.saschah.opennodal.platform.GrayFrame
 
 /** One capture target from the core's planner (os_plan_targets). */
 data class PlanTarget(val yawDeg: Double, val pitchDeg: Double, val row: Int, val indexInRow: Int)
@@ -108,6 +109,13 @@ interface StitchCore {
         frameA: String, qA: Quaternion, frameB: String, qBPredicted: Quaternion,
         width: Int, height: Int, focalPx: Double, windowDeg: Double,
     ): Registration?
+
+    /**
+     * os_measure_focal: the factor on [focalPx] (the reported focal length, in the pictures'
+     * pixels) that fits how two pictures differ to how the phone turned between them; null
+     * when they cannot tell. Blocking; call off the main thread.
+     */
+    fun measureFocal(a: GrayFrame, qA: Quaternion, b: GrayFrame, qB: Quaternion, focalPx: Double): Double?
 
     fun openSim(scenePath: String, options: SimOptions): SimScene?
     fun equirectToCube(equirectPath: String, faceSize: Int, outPrefix: String): Int

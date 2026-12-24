@@ -1,5 +1,6 @@
 package com.saschah.opennodal
 
+import com.saschah.opennodal.math.DEG
 import com.saschah.opennodal.capture.OrientationBuffer
 import com.saschah.opennodal.capture.OrientationSample
 import com.saschah.opennodal.math.Quaternion
@@ -61,5 +62,18 @@ class OrientationBufferTest {
         for (i in 0..30) b.add(OrientationSample(i * 10_000_000L, rotZ(rate * i * 0.01)))
         val r = assertNotNull(b.angularRate())
         assertTrue(abs(r - rate) < 1e-6, "rate $r")
+    }
+
+    @Test
+    fun theRateAtAMomentIsNotTheRateNow() {
+        val b = OrientationBuffer()
+        // Still for half a second, then turning at 20 deg/s.
+        for (i in 0..200) {
+            val t = i * 5_000_000L
+            b.add(OrientationSample(t, Quaternion.fromAxisAngle(Vec3(0.0, 0.0, 1.0), maxOf(0, i - 100) * 0.1 * DEG)))
+        }
+        assertEquals(0.0, b.rateAt(400_000_000L)!!, 1e-6)
+        assertEquals(20 * DEG, b.rateAt(800_000_000L)!!, 1e-6)
+        assertNull(b.rateAt(2_000_000_000L))
     }
 }

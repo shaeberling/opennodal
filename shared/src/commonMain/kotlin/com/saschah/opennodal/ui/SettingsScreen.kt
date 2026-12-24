@@ -23,6 +23,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.saschah.opennodal.APP_VERSION
 import com.saschah.opennodal.platform.Platform
+import kotlin.math.PI
+import kotlin.math.atan
+import kotlin.math.roundToInt
+import kotlin.math.tan
 
 @Composable
 fun SettingsScreen(graph: AppGraph, nav: Navigator) {
@@ -60,6 +64,17 @@ fun SettingsScreen(graph: AppGraph, nav: Navigator) {
                 Segmented(listOf(0, 1, 2), s.nadirShots, { "$it" }, Modifier.width(segmentedWidth(3, 40.dp))) { v ->
                     graph.settings.update { it.copy(nadirShots = v) }
                 }
+            }
+        }
+        s.lensCheck?.let { l ->
+            Group("Camera") {
+                val measured = 2 * atan(tan(l.reportedDeg * PI / 360) / l.scale) * 180 / PI
+                Setting(
+                    "Field of view",
+                    (if (l.scale == 1.0) "The camera reports ${l.reportedDeg.roundToInt()}° across, and its pictures agree."
+                    else "The camera reports ${l.reportedDeg.roundToInt()}° across, but its pictures show ${measured.roundToInt()}°. OpenNodal uses that.") +
+                        " Checking again takes a slow turn at the next capture.",
+                ) { ChipButton("Check again") { graph.settings.update { it.copy(lensCheck = null) } } }
             }
         }
         Group("Stitching") {

@@ -29,6 +29,9 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 
 /**
  * The camera preview as images the app draws itself, each with its sensor
@@ -72,6 +75,14 @@ class SyncedPreview(private val log: (String) -> Unit) : Preview.SurfaceProvider
     fun diagnostics(): String {
         val s = ((frame?.sensorNs ?: 0L) - firstNs) / 1e9
         return "in-step preview %.1f fps, %.0f ms old when drawn".format(if (s > 0) (count - 1) / s else 0.0, ageNs / 1e6)
+    }
+
+    /** Who waits for the next frame as a small gray picture. */
+    private val wanted = AtomicReference<((GrayFrame) -> Unit)?>(null)
+
+    /** The next frame, 640 px tall and gray, with its sensor timestamp; null when none comes. */
+    suspend fun gray(): GrayFrame? = withTimeoutOrNull(500) {
+        suspendCancellableCoroutine { c -> wanted.set { if (c.isActive) c.resume(it) } }
     }
 
     // GL thread only.
@@ -194,6 +205,7 @@ class SyncedPreview(private val log: (String) -> Unit) : Preview.SurfaceProvider
             GLES20.glEnableVertexAttribArray(pos)
             GLES20.glVertexAttribPointer(pos, 2, GLES20.GL_FLOAT, false, 0, QUAD)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+            wanted.getAndSet(null)?.let { give -> readGray(ts)?.let(give) }
             EGLExt.eglPresentationTimeANDROID(display, eglSurface, ts)
             // The bitmap carries no fence, so the drawing has to be done before it is shown.
             GLES20.glFinish()
@@ -213,6 +225,44 @@ class SyncedPreview(private val log: (String) -> Unit) : Preview.SurfaceProvider
             if (replaced != null) replaced.image.close() else main.post(deliver)
         }
 
+        /** Draws the frame once more at twice the size wanted, and averages that down: sampling it directly would alias. */
+        private fun readGray(ts: Long): GrayFrame? {
+            val h = GRAY_HEIGHT
+            val w = (h.toLong() * outW / outH).toInt()
+            val ids = IntArray(2)
+            GLES20.glGenFramebuffers(1, ids, 0)
+            GLES20.glGenTextures(1, ids, 1)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[1])
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 2 * w, 2 * h, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, ids[0])
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, ids[1], 0)
+            val ok = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) == GLES20.GL_FRAMEBUFFER_COMPLETE
+            val rgba = ByteArray(4 * w * h * 4)
+            if (ok) {
+                GLES20.glViewport(0, 0, 2 * w, 2 * h)
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
+                GLES20.glReadPixels(0, 0, 2 * w, 2 * h, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, ByteBuffer.wrap(rgba))
+            }
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glDeleteFramebuffers(1, ids, 0)
+            GLES20.glDeleteTextures(1, ids, 1)
+            if (!ok) return null
+            val out = ByteArray(w * h)
+            val stride = 2 * w * 4
+            for (y in 0 until h) for (x in 0 until w) {
+                // GL's rows run bottom up.
+                val p = (2 * (h - 1 - y)) * stride + 8 * x
+                var sum = 0
+                for (k in 0..3) {
+                    val i = p + (k and 1) * 4 + (k shr 1) * stride
+                    sum += (rgba[i].toInt() and 255) + 2 * (rgba[i + 1].toInt() and 255) + (rgba[i + 2].toInt() and 255)
+                }
+                out[y * w + x] = (sum / 16).toByte()
+            }
+            return GrayFrame(ts, w, h, out)
+        }
+
         fun release() {
             if (released) return
             released = true
@@ -230,6 +280,7 @@ class SyncedPreview(private val log: (String) -> Unit) : Preview.SurfaceProvider
     private companion object {
         /** Frames kept alive for the renderer, the one showing included. */
         const val KEEP = 3
+        const val GRAY_HEIGHT = 640
 
         val QUAD = ByteBuffer.allocateDirect(8 * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
             put(floatArrayOf(-1f, -1f, 1f, -1f, -1f, 1f, 1f, 1f))

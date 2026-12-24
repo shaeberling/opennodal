@@ -1,6 +1,7 @@
 package com.saschah.opennodal.core
 
 import com.saschah.opennodal.math.Quaternion
+import com.saschah.opennodal.platform.GrayFrame
 
 /** Called from native code during os_stitch (see app/src/main/cpp/jni.cpp). */
 interface ProgressSink {
@@ -28,6 +29,9 @@ object AndroidNativeCore {
         frameA: String, qA: DoubleArray, frameB: String, qB: DoubleArray,
         width: Int, height: Int, focalPx: Double, windowDeg: Double,
     ): DoubleArray
+    @JvmStatic external fun measureFocal(
+        a: ByteArray, qA: DoubleArray, b: ByteArray, qB: DoubleArray, width: Int, height: Int, focalPx: Double,
+    ): Double
     @JvmStatic external fun simOpen(path: String, width: Int, height: Int, hfov: Double, vignetting: Double, noise: Double, quality: Int): Long
     @JvmStatic external fun simClose(handle: Long)
     @JvmStatic external fun simRenderRgba(handle: Long, q: DoubleArray, exposure: Double, width: Int, height: Int, out: ByteArray): Int
@@ -72,6 +76,11 @@ private object JniStitchCore : StitchCore {
         if (n < 0) return null
         val q = if (n > 0) Quaternion(r[1], r[2], r[3], r[4]) else null
         return Registration(q, n, matches = r[7].toInt(), parallaxDeg = r[5], parallaxMatches = r[6].toInt())
+    }
+
+    override fun measureFocal(a: GrayFrame, qA: Quaternion, b: GrayFrame, qB: Quaternion, focalPx: Double): Double? {
+        if (a.width != b.width || a.height != b.height) return null
+        return AndroidNativeCore.measureFocal(a.pixels, qA.toArray(), b.pixels, qB.toArray(), a.width, a.height, focalPx).takeIf { it > 0 }
     }
 
     override fun openSim(scenePath: String, options: SimOptions): SimScene? {

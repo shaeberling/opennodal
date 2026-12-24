@@ -190,6 +190,8 @@ class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
     /** When the countdown was over and the phone level: the stillness asked for relaxes from here. */
     private var readySinceNs: Long? = null
     var busy: Boolean = false
+    /** The camera is ready: until then the countdown runs, and nothing fires. */
+    var armed: Boolean = true
 
     /** How long and how still: [ShutterRules.firstPace] until the caller says otherwise. */
     var pace: ShutterPace = rules.firstPace
@@ -228,7 +230,7 @@ class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
         val since = onTargetSinceNs
         val held = if (since == null) 0L else tNs - since
         val holdNs = pace.holdNs
-        val done = since != null && held >= holdNs
+        val done = since != null && held >= holdNs && armed
         // Waiting past the countdown: the rate allowed doubles every relaxNs.
         if (done) {
             if (readySinceNs == null) readySinceNs = tNs

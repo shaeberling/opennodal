@@ -8,6 +8,7 @@ import com.saschah.opennodal.core.native.os_default_stitch_options
 import com.saschah.opennodal.core.native.os_equirect_to_cube
 import com.saschah.opennodal.core.native.os_plan_targets_v
 import com.saschah.opennodal.core.native.os_prepare_frame
+import com.saschah.opennodal.core.native.os_measure_focal
 import com.saschah.opennodal.core.native.os_register_pair_ex
 import com.saschah.opennodal.core.native.os_registration
 import com.saschah.opennodal.core.native.os_sim_capture_jpeg
@@ -20,10 +21,12 @@ import com.saschah.opennodal.core.native.os_stitch_options
 import com.saschah.opennodal.core.native.os_target
 import com.saschah.opennodal.core.native.os_version
 import com.saschah.opennodal.math.Quaternion
+import com.saschah.opennodal.platform.GrayFrame
 import kotlinx.cinterop.CPointer
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.StableRef
 import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.value
 import kotlinx.cinterop.allocArray
 import kotlinx.cinterop.alloc
 import kotlinx.cinterop.asStableRef
@@ -113,6 +116,21 @@ private object CinteropStitchCore : StitchCore {
         if (n < 0) return@memScoped null
         val q = if (n > 0) Quaternion(out.q_b[0], out.q_b[1], out.q_b[2], out.q_b[3]) else null
         Registration(q, n, matches = out.matches, parallaxDeg = out.parallax_deg, parallaxMatches = out.parallax_matches)
+    }
+
+    override fun measureFocal(a: GrayFrame, qA: Quaternion, b: GrayFrame, qB: Quaternion, focalPx: Double): Double? = memScoped {
+        if (a.width != b.width || a.height != b.height) return@memScoped null
+        val qa = allocArray<DoubleVar>(4)
+        val qb = allocArray<DoubleVar>(4)
+        val scale = alloc<DoubleVar>()
+        qA.toArray().forEachIndexed { i, v -> qa[i] = v }
+        qB.toArray().forEachIndexed { i, v -> qb[i] = v }
+        val n = a.pixels.asUByteArray().usePinned { pa ->
+            b.pixels.asUByteArray().usePinned { pb ->
+                os_measure_focal(pa.addressOf(0), qa, pb.addressOf(0), qb, a.width, a.height, focalPx, scale.ptr)
+            }
+        }
+        if (n > 0) scale.value else null
     }
 
     override fun openSim(scenePath: String, options: SimOptions): SimScene? = memScoped {

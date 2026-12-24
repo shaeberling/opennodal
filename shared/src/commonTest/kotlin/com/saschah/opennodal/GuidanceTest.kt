@@ -107,6 +107,17 @@ class GuidanceTest {
     }
 
     @Test
+    fun theFirstShotWaitsForTheCameraToBeLocked() {
+        val s = AutoShutter()
+        s.armed = false
+        val target = listOf(GuideTarget(0, PlanTarget(0.0, 0.0, 0, 0)))
+        // Long past the countdown, and still not without the lock.
+        for (ms in 0..4000 step 10) assertFalse(s.update(ms * 1_000_000L, pose(0.0, 0.0), 0.0, target).fire, "at $ms ms")
+        s.armed = true
+        assertTrue(s.update(4_010_000_000L, pose(0.0, 0.0), 0.0, target).fire)
+    }
+
+    @Test
     fun aSmallWobbleDuringTheCountdownDoesNotRestartIt() {
         val s = AutoShutter()
         // Starts 0.5 deg off, then wanders to 3 deg off (start needs < 2, keeping < 3.5).
