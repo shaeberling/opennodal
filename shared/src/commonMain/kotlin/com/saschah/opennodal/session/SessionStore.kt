@@ -16,6 +16,8 @@ data class SessionInfo(
     val previewPath: Path get() = dir / PREVIEW
     val reportPath: Path get() = dir / REPORT
     val viewDir: Path get() = dir / "view"
+    /** False once the user deleted the original photos ([SessionStore.deletePhotos]); the sphere stays. */
+    val hasPhotos: Boolean get() = (dir / "frames").exists()
 
     companion object {
         const val PANO = "pano.jpg"
@@ -84,6 +86,35 @@ class SessionStore(val root: Path, private val fs: FileSystem = FileSystem.SYSTE
         Platform.log("Store", "delete $id: $failed")
     }
 
+    /** The original photos, and what is of no use without them: their features, the motion log, the alignment. */
+    private fun photoFiles(info: SessionInfo): List<Path> = listOf(info.dir / "frames", info.dir / DELETED) +
+        fs.list(info.dir).filter { it.name == "alignment.json" || (it.name.startsWith("sensors") && it.name.endsWith(".csv")) }
+
+    /** What [deletePhotos] would free. */
+    fun photoBytes(info: SessionInfo): Long = photoFiles(info).filter { fs.exists(it) }
+        .flatMap { if (fs.metadata(it).isDirectory) fs.listRecursively(it).toList() else listOf(it) }
+        .sumOf { p -> fs.metadataOrNull(p)?.takeIf { it.isRegularFile }?.size ?: 0L }
+
+    /** Whether the photos can go: only with the finished panorama there, which is made from them. */
+    fun canDeletePhotos(info: SessionInfo): Boolean =
+        fs.exists(info.dir / "frames") && (fs.metadataOrNull(info.panoPath)?.size ?: 0L) > 0
+
+    /** Deletes the original photos for good and keeps the sphere. False, and nothing deleted, without a finished one. */
+    fun deletePhotos(info: SessionInfo): Boolean {
+        if (!canDeletePhotos(info)) return false
+        // In one step: a session has all of its photos or none.
+        fs.deleteRecursively(info.dir / DELETED)
+        fs.atomicMove(info.dir / "frames", info.dir / DELETED)
+        for (p in photoFiles(info)) {
+            try {
+                fs.deleteRecursively(p)
+            } catch (e: IOException) {
+                Platform.log("Store", "delete $p: $e")
+            }
+        }
+        return true
+    }
+
     fun exists(path: Path) = fs.exists(path)
 
     fun readText(path: Path): String? = if (fs.exists(path)) fs.read(path) { readUtf8() } else null
@@ -143,6 +174,7 @@ class SessionStore(val root: Path, private val fs: FileSystem = FileSystem.SYSTE
     }
 
     companion object {
+        private const val DELETED = "frames.deleted"
         fun frameName(n: Int) = "frames/" + n.toString().padStart(4, '0') + ".jpg"
         fun pathOf(s: String) = s.toPath()
         private val STITCHING_SOFTWARE = Regex("<GPano:StitchingSoftware>([^<]*)</GPano:StitchingSoftware>")

@@ -57,6 +57,8 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.saschah.opennodal.platform.Platform
+import com.saschah.opennodal.session.SessionExport
 import com.saschah.opennodal.session.SessionInfo
 import com.saschah.opennodal.session.exists
 import com.saschah.opennodal.stitch.StitchJobState
@@ -145,6 +147,7 @@ fun HomeScreen(graph: AppGraph, nav: Navigator) {
             onDelete = { s ->
                 selected = null
                 graph.store.delete(s.id)
+                SessionExport.forget(s.id, Platform.cacheDir() / "exports")
                 Thumbnails.forget(s.id)
                 refresh++
             },
@@ -379,10 +382,13 @@ private fun SphereMenu(
                 Text(friendlyTime(localTimeOf(info.session.created, info.id)), style = Type.button, color = c.text)
                 Text(metaOf(info, busy), style = Type.bodySmall, color = c.muted)
                 Spacer(Modifier.height(10.dp))
-                MenuRow(Glyph.Grid, "Photos", c.text) { onPhotos(info) }
-                Hairline(Modifier.fillMaxWidth())
-                MenuRow(Glyph.Box, "Export for diagnosis", c.text, enabled = !busy) { onExport(info) }
-                Hairline(Modifier.fillMaxWidth())
+                // Both are about the original photos, which may have been deleted to make room.
+                if (remember(info) { info.hasPhotos }) {
+                    MenuRow(Glyph.Grid, "Photos", c.text) { onPhotos(info) }
+                    Hairline(Modifier.fillMaxWidth())
+                    MenuRow(Glyph.Box, "Export for diagnosis", c.text, enabled = !busy) { onExport(info) }
+                    Hairline(Modifier.fillMaxWidth())
+                }
                 AnimatedContent(confirm, label = "deleteConfirm") { asking ->
                     if (asking) MenuRow(Glyph.Trash, "Tap again to delete for good", c.danger, enabled = !busy) { onDelete(info) }
                     else MenuRow(Glyph.Trash, "Delete", c.danger, enabled = !busy) { confirm = true }

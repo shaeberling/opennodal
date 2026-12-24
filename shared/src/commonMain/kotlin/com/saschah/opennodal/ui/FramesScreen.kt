@@ -31,10 +31,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -52,13 +54,18 @@ import com.saschah.opennodal.math.Quaternion
 import com.saschah.opennodal.math.opticalAxis
 import com.saschah.opennodal.math.toDeg
 import com.saschah.opennodal.math.yawPitchOf
+import com.saschah.opennodal.platform.Platform
 import com.saschah.opennodal.platform.decodeImageFile
 import com.saschah.opennodal.session.ReportFrame
+import com.saschah.opennodal.session.SessionExport
 import com.saschah.opennodal.session.SessionFrame
 import com.saschah.opennodal.session.SessionInfo
+import com.saschah.opennodal.session.SessionLog
 import com.saschah.opennodal.session.StitchReport
 import com.saschah.opennodal.session.exists
+import com.saschah.opennodal.stitch.StitchJobs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
@@ -85,6 +92,15 @@ fun FramesScreen(graph: AppGraph, nav: Navigator, sessionId: String) {
     }
     val frames = info.session.frames
     var open by remember { mutableStateOf<Int?>(null) }
+    val scope = rememberCoroutineScope()
+    val job by StitchJobs.flow.collectAsState()
+    val stitching = job?.let { it.sessionId == sessionId && it.running } == true
+    var confirm by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    // Null while there is no finished sphere: its photos are all there is of it.
+    val frees by produceState<Long?>(null, sessionId, stitching) {
+        value = withContext(Dispatchers.Default) { if (!stitching && graph.store.canDeletePhotos(info)) graph.store.photoBytes(info) else null }
+    }
 
     Column(Modifier.fillMaxSize().background(on.background).safeDrawingPadding().padding(12.dp)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -102,6 +118,7 @@ fun FramesScreen(graph: AppGraph, nav: Navigator, sessionId: String) {
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                 }
             }
+            if (frees != null) GlassIconButton(Glyph.Trash, "Delete photos", ink = on.danger) { confirm = true }
         }
         LazyVerticalGrid(
             GridCells.Adaptive(104.dp), Modifier.fillMaxSize().padding(top = 8.dp),
@@ -116,6 +133,44 @@ fun FramesScreen(graph: AppGraph, nav: Navigator, sessionId: String) {
     open?.let { start ->
         BackHandler { open = null }
         FramePager(info, flags, start) { open = null }
+    }
+
+    BackHandler(confirm) { confirm = false }
+    Scrim(confirm) { confirm = false }
+    BottomCard(confirm, onDismiss = { confirm = false }) {
+        DeletePhotosSheet(frames.size, frees ?: 0L, onKeep = { confirm = false }) {
+            if (deleting) return@DeletePhotosSheet
+            deleting = true
+            scope.launch {
+                withContext(Dispatchers.Default) {
+                    if (graph.store.deletePhotos(info)) SessionLog(info.dir).log("Store", "photos deleted by the user, ${frees ?: 0} bytes")
+                    SessionExport.forget(info.id, Platform.cacheDir() / "exports")
+                }
+                nav.back()
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeletePhotosSheet(count: Int, bytes: Long, onKeep: () -> Unit, onDelete: () -> Unit) {
+    val c = on
+    Column(
+        Modifier.fillMaxWidth().padding(8.dp).safeBottom()
+            .glass(c, RoundedCornerShape(32.dp), strong = true).padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SheetGrip()
+        Text(if (count == 1) "Delete the original photo?" else "Delete the $count original photos?", style = Type.button, color = c.text)
+        Text(
+            "Frees ${megabytes(bytes)}. Your finished sphere stays, but it can't be stitched again or exported for diagnosis. " +
+                "This can't be undone.",
+            style = Type.bodySmall, color = c.muted,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ChipButton("Keep", Modifier.weight(1f), onClick = onKeep)
+            DangerChip("Delete", Modifier.weight(1f), onClick = onDelete)
+        }
     }
 }
 

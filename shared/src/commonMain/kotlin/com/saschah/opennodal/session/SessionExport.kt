@@ -61,6 +61,11 @@ object SessionExport {
         }
     }
 
+    /** Drops exports of session [id] still in [outDir]: they hold its photos too. */
+    fun forget(id: String, outDir: Path, fs: FileSystem = FileSystem.SYSTEM) {
+        for (p in fs.listOrNull(outDir).orEmpty()) if (p.name.startsWith("opennodal-$id-")) fs.delete(p)
+    }
+
     /**
      * Writes `opennodal-<id>-<kind>.zip` into [outDir] and returns its path.
      * [progress] gets 0..1. Runs on the caller's thread: keep it off the main one.

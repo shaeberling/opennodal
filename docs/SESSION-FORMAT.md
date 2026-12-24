@@ -23,6 +23,11 @@ be re-stitched at any time and resumed by appending frames.
                       faces of another version are deleted and made again
 ```
 
+Once there is a `pano.jpg`, the user can delete the original photos to make room (*Photos*, the red
+bin): `frames/`, `sensors*.csv` and `alignment.json` go, everything else stays. `session.json` still
+lists the frames. A session without `frames/` can be looked at but not stitched again or exported.
+Nothing is ever deleted by itself.
+
 A partial sphere is cropped to what was covered: a capture all the way round keeps the rows that are
 (nearly) fully covered, so pole holes are cut off; one that covers part of the circle keeps the bounding
 box of everything covered (`partial_circle: true` in the report), black where no frame reached. Its GPano `CroppedArea*` / `FullPano*` tags say

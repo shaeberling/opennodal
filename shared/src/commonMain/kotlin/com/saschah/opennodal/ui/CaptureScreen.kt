@@ -544,7 +544,7 @@ private fun HoleSheet(count: Int, onTake: () -> Unit, onFinish: () -> Unit) {
 }
 
 @Composable
-private fun DangerChip(text: String, modifier: Modifier, onClick: () -> Unit) {
+internal fun DangerChip(text: String, modifier: Modifier, onClick: () -> Unit) {
     val c = on
     Box(
         modifier.height(46.dp).clip(CircleShape).background(c.danger.copy(alpha = 0.14f)).pressable(onClick = onClick),

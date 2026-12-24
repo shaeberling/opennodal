@@ -111,6 +111,7 @@ fun ViewerScreen(graph: AppGraph, nav: Navigator, screen: Screen.Viewer, launch:
     val c = on
     val sessionId = screen.sessionId
     val info = remember(sessionId) { graph.store.load(sessionId) }
+    val hasPhotos = remember(sessionId) { info?.hasPhotos == true }
     val settings by graph.settings.settings.collectAsState()
     val job by StitchJobs.flow.collectAsState()
     val st = job?.takeIf { it.sessionId == sessionId }
@@ -347,7 +348,7 @@ fun ViewerScreen(graph: AppGraph, nav: Navigator, screen: Screen.Viewer, launch:
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ChipIconButton(Glyph.Grid, "Photos", size = 56.dp) { nav.push(Screen.Frames(sessionId)) }
+                if (hasPhotos) ChipIconButton(Glyph.Grid, "Photos", size = 56.dp) { nav.push(Screen.Frames(sessionId)) }
                 ChipIconButton(Glyph.Save, "Save to Photos", size = 56.dp, enabled = pano != null) {
                     val p = pano ?: return@ChipIconButton
                     scope.launch { status = saveToGallery(p.toString(), "OpenNodal_$sessionId.jpg") ?: "Saved to Photos" }
@@ -366,7 +367,7 @@ fun ViewerScreen(graph: AppGraph, nav: Navigator, screen: Screen.Viewer, launch:
 
         Scrim(showInfo) { showInfo = false }
         BottomCard(showInfo, onDismiss = { showInfo = false }, scrolls = true) {
-            DetailsSheet(info?.session?.frames?.size ?: 0, report, stitchedWith, st?.running == true,
+            DetailsSheet((info?.session?.frames?.size ?: 0).toString() + if (hasPhotos) "" else ", deleted", report, stitchedWith, st?.running == true,
                 onCancel = { StitchJobs.cancel() }, onClose = { showInfo = false })
         }
     }
@@ -414,7 +415,7 @@ private fun Developing(exists: Boolean, st: StitchJobState?, onStitch: () -> Uni
 }
 
 @Composable
-private fun DetailsSheet(frames: Int, report: StitchReport?, stitchedWith: String?, running: Boolean, onCancel: () -> Unit, onClose: () -> Unit) {
+private fun DetailsSheet(photos: String, report: StitchReport?, stitchedWith: String?, running: Boolean, onCancel: () -> Unit, onClose: () -> Unit) {
     val c = on
     Column(
         Modifier.fillMaxWidth().padding(8.dp).safeBottom()
@@ -427,7 +428,7 @@ private fun DetailsSheet(frames: Int, report: StitchReport?, stitchedWith: Strin
             GlyphIcon(Glyph.Close, c.muted, Modifier.size(18.dp).pressable(onClick = onClose), "Close")
         }
         Column(Modifier.height(240.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Detail("Photos", "$frames")
+            Detail("Photos", photos)
             report?.output?.let { if (it.width > 0) Detail("Size", "${it.width} × ${it.height}") }
             stitchedWith?.let { Detail("Stitched with", it.removePrefix("OpenNodal ") + if (report?.highQuality == true) ", high quality" else "") }
             report?.intrinsics?.focalPx?.let { Detail("Focal length", "${it.toInt()} px") }

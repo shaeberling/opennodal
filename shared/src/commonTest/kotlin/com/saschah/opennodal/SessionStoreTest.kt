@@ -3,6 +3,7 @@ package com.saschah.opennodal
 import com.saschah.opennodal.session.Session
 import com.saschah.opennodal.session.SessionCamera
 import com.saschah.opennodal.session.SessionDevice
+import com.saschah.opennodal.session.SessionExport
 import com.saschah.opennodal.session.SessionPlan
 import com.saschah.opennodal.session.SessionStore
 import okio.FileSystem
@@ -58,5 +59,37 @@ class SessionStoreTest {
         val gone = store.create(session("a"))
         store.delete("a")
         assertTrue(!late && !fs.exists(gone.dir))
+    }
+
+    @Test
+    fun deletingThePhotosKeepsTheSphere() {
+        val store = SessionStore(root, fs)
+        val s = store.create(session("a"))
+        val gone = listOf("frames/0001.jpg", "frames/0001.jpg.feat", "sensors.csv", "sensors-12.csv", "alignment.json")
+        val kept = listOf("preview.jpg", "report.json", "log.txt", "view/full_px.jpg")
+        store.ensureDir(s.viewDir)
+        for (f in gone + kept) store.writeText(s.dir / f, "12345")
+        // Without the finished panorama the photos are all there is.
+        assertFalse(store.deletePhotos(s))
+        assertTrue(s.hasPhotos && gone.all { fs.exists(s.dir / it) })
+
+        store.writeText(s.panoPath, "pano")
+        assertEquals(gone.size * 5L, store.photoBytes(s))
+        assertTrue(store.deletePhotos(s))
+        assertFalse(s.hasPhotos)
+        assertTrue(gone.none { fs.exists(s.dir / it) } && (kept + "pano.jpg" + "session.json").all { fs.exists(s.dir / it) })
+        assertEquals(listOf("a"), store.list().map { it.id })
+        assertFalse(store.canDeletePhotos(s))
+        assertEquals(0L, store.photoBytes(s))
+    }
+
+    @Test
+    fun aDeletedSessionsExportsGoToo() {
+        val out = root / "exports"
+        fs.createDirectories(out)
+        for (n in listOf("opennodal-a-small.zip", "opennodal-ab-full.zip")) fs.write(out / n) { writeUtf8("x") }
+        SessionExport.forget("a", out, fs)
+        SessionExport.forget("a", root / "none", fs)
+        assertEquals(listOf("opennodal-ab-full.zip"), fs.list(out).map { it.name })
     }
 }

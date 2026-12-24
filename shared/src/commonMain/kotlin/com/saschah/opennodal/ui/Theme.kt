@@ -227,12 +227,12 @@ fun ColumnScope.SheetGrip() {
 }
 
 @Composable
-fun GlassIconButton(glyph: Glyph, label: String, modifier: Modifier = Modifier, size: Dp = 44.dp, enabled: Boolean = true, onClick: () -> Unit) {
+fun GlassIconButton(glyph: Glyph, label: String, modifier: Modifier = Modifier, size: Dp = 44.dp, enabled: Boolean = true, ink: Color = on.text, onClick: () -> Unit) {
     val c = on
     Box(
         modifier.size(size).graphicsLayer { alpha = if (enabled) 1f else 0.4f }.glass(c, CircleShape).pressable(enabled, onClick),
         contentAlignment = Alignment.Center,
-    ) { GlyphIcon(glyph, c.text, Modifier.size(size * 0.42f), contentDescription = label) }
+    ) { GlyphIcon(glyph, ink, Modifier.size(size * 0.42f), contentDescription = label) }
 }
 
 @Composable

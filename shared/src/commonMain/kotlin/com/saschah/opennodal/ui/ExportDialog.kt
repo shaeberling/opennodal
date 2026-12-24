@@ -108,7 +108,7 @@ fun ExportDialog(graph: AppGraph, s: SessionInfo, onDismiss: () -> Unit) {
     )
 }
 
-private fun megabytes(bytes: Long): String {
+internal fun megabytes(bytes: Long): String {
     val mb = bytes / 1_000_000.0
     return if (mb < 10) "${(mb * 10).toInt() / 10.0} MB" else "${mb.toInt()} MB"
 }
