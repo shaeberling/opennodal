@@ -121,12 +121,28 @@ jitter and lets the normal auto-shutter fire; it then stitches, opens the viewer
 result to the gallery, so the whole app runs with nobody touching the screen:
 
 ```sh
-adb shell am start -S -n com.saschah.opennodal/.MainActivity --ez autopilot true
+adb shell am start -S -n com.saschah.opennodal.dev/com.saschah.opennodal.MainActivity --ez autopilot true
 xcrun simctl launch --terminate-running-process booted com.saschah.opennodal --autopilot
 ```
 
 `--ez preview_only true` / `--preview-only` stops after the preview stitch;
 `--ez simulated false` / `--simulated=false` forces the real camera.
+
+## App IDs and releasing to Play
+
+Debug builds, GitHub's APKs among them, are their own app, "OpenNodal Dev" (`com.saschah.opennodal.dev`).
+`com.saschah.opennodal` is the release build: Play signs it with a key only Google has, so the two could
+never be installed over each other. `./gradlew :app:bundleRelease` writes
+`app/build/outputs/bundle/release/app-release.aab`, signed for upload when `~/.gradle/gradle.properties`
+says where the key is. Neither the key nor that file ever goes in the repo:
+
+```properties
+opennodalUploadStore=/path/to/opennodal-upload.jks
+opennodalUploadPassword=...
+```
+
+Settings > Open-source licenses shows `third_party/licenses` (`LicensesScreen.kt`): something new in the
+app needs its line, and its text, there.
 
 ## Not yet done
 

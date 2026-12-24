@@ -55,7 +55,7 @@ better seams or colour; they do not leave room for a missing half or a 316 px st
 ## Adding a case
 
 ```sh
-adb exec-out run-as com.saschah.opennodal tar -C files/sessions/<id> -cf - . | tar -C /tmp/s -xf -
+adb exec-out run-as com.saschah.opennodal.dev tar -C files/sessions/<id> -cf - . | tar -C /tmp/s -xf -
 scripts/add-regression-session.py /tmp/s <yyyy-mm-dd>-<device>-<what>   # or an unzipped Export
 ```
 

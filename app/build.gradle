@@ -68,12 +68,29 @@ android {
             }
         }
     }
+    // The key that signs uploads to Play. It and its password are only on the machine that
+    // releases, in ~/.gradle/gradle.properties (docs/APP.md); without them the bundle is unsigned.
+    def uploadStore = providers.gradleProperty('opennodalUploadStore').getOrNull()
+    signingConfigs {
+        if (uploadStore) {
+            upload {
+                storeFile file(uploadStore)
+                storePassword providers.gradleProperty('opennodalUploadPassword').get()
+                keyAlias 'upload'
+                keyPassword providers.gradleProperty('opennodalUploadPassword').get()
+            }
+        }
+    }
     buildTypes {
         release {
+            if (uploadStore) signingConfig signingConfigs.upload
             minifyEnabled true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.txt'
         }
         debug {
+            // Its own app, "OpenNodal Dev": Play signs the real one with another key, so neither
+            // could be installed over the other.
+            applicationIdSuffix '.dev'
             // The stitcher is unusably slow without optimisation, and a debug
             // build is what the emulator runs.
             externalNativeBuild {

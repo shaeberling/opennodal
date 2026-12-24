@@ -105,6 +105,9 @@ fun SettingsScreen(graph: AppGraph, nav: Navigator) {
                 }
             }
         }
+        Group("About") {
+            Setting("Open-source licenses", "The software OpenNodal is built with.") { ChipButton("Show") { nav.push(Screen.Licenses) } }
+        }
         Text("OpenNodal $APP_VERSION", style = Type.label, color = c.muted, modifier = Modifier.padding(start = 6.dp, bottom = 12.dp))
     }
 }

@@ -23,8 +23,8 @@ class StitchService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "Stitching"
-        val type = if (Build.VERSION.SDK_INT >= 35) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-        else if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
+        // Play's "local processing": its media processing type is for converting video and audio.
+        val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
         try {
             val n = notification(this, title, "", 0.0)
             if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION_ID, n, type) else startForeground(NOTIFICATION_ID, n)
@@ -34,6 +34,9 @@ class StitchService : Service() {
         }
         return START_NOT_STICKY
     }
+
+    /** Android 15+ allows six hours a day in the background, and stops an app that goes on. */
+    override fun onTimeout(startId: Int, fgsType: Int) = stopSelf()
 
     companion object {
         private const val CHANNEL = "stitch"

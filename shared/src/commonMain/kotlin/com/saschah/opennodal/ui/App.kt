@@ -54,6 +54,8 @@ sealed interface Screen {
     /** The session's own photos, as the camera took them. */
     data class Frames(val sessionId: String) : Screen
     data object Settings : Screen
+    data object Licenses : Screen
+    data class LicenseText(val name: String) : Screen
 
     companion object {
         private var visits = 0L
@@ -121,6 +123,8 @@ fun OpenNodalApp(launch: LaunchOptions = LaunchOptions()) {
                             is Screen.Viewer -> ViewerScreen(graph, nav, s, launch)
                             is Screen.Frames -> FramesScreen(graph, nav, s.sessionId)
                             Screen.Settings -> SettingsScreen(graph, nav)
+                            Screen.Licenses -> LicensesScreen(nav)
+                            is Screen.LicenseText -> LicenseTextScreen(nav, s.name)
                         }
                     }
                 }

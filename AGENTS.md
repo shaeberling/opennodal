@@ -56,9 +56,9 @@ Android, end to end on the emulator:
 ./gradlew :app:assembleDebug
 ~/Library/Android/sdk/emulator/emulator -avd yolo_test -memory 4096 -camera-back virtualscene -gpu host &
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell am start -S -n com.saschah.opennodal/.MainActivity --ez autopilot true
+adb shell am start -S -n com.saschah.opennodal.dev/com.saschah.opennodal.MainActivity --ez autopilot true
 adb exec-out screencap -p > shot.png
-adb shell run-as com.saschah.opennodal ls files/sessions
+adb shell run-as com.saschah.opennodal.dev ls files/sessions
 ```
 
 iOS, end to end on the simulator:

@@ -112,7 +112,7 @@ actual fun shareImage(path: String) = shareFile(path, "image/jpeg", "Share photo
 
 actual fun shareFile(path: String, mimeType: String, title: String) {
     val file = File(path)
-    val uri = FileProvider.getUriForFile(appContext, "com.saschah.opennodal.files", file)
+    val uri = FileProvider.getUriForFile(appContext, appContext.packageName + ".files", file)
     val send = Intent(Intent.ACTION_SEND).apply {
         type = mimeType
         putExtra(Intent.EXTRA_STREAM, uri)
@@ -141,7 +141,7 @@ actual val hasPanoramaViewer: Boolean = true
  */
 actual suspend fun openInPanoramaViewer(path: String, displayName: String): String = withContext(Dispatchers.IO) {
     val ctx = appContext
-    val uri = FileProvider.getUriForFile(ctx, "com.saschah.opennodal.files", File(path))
+    val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".files", File(path))
     val viewer: Intent? = try {
         val client = com.google.android.gms.common.api.GoogleApiClient.Builder(ctx)
             .addApi(com.google.android.gms.panorama.Panorama.API).build()

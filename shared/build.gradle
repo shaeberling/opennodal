@@ -109,6 +109,27 @@ const val BUILD_COMMIT = "${gitCommit.get()}"
     }
 }
 
+// The licences of what the app ships, for Settings > Open-source licences: the texts in
+// third_party/licenses and the project's own Apache-2.0, as constants.
+def generateLicenseTexts = tasks.register('generateLicenseTexts') {
+    def outputDir = layout.buildDirectory.dir('generated/licenses')
+    def texts = files(rootProject.file('LICENSE'), rootProject.fileTree('third_party/licenses') { include '*.txt' })
+    inputs.files(texts).withPathSensitivity(PathSensitivity.NAME_ONLY)
+    outputs.dir(outputDir)
+    doLast {
+        def file = outputDir.get().file('com/saschah/opennodal/LicenseTexts.kt').asFile
+        file.parentFile.mkdirs()
+        def entries = texts.files.sort { it.name }.collect { f ->
+            def lines = f.getText('UTF-8').stripTrailing().readLines().collect { l ->
+                '        "' + l.replace('\\', '\\\\').replace('"', '\\"').replace('$', '\\$').replace('\t', '    ').replace('\f', '') + '\\n"'
+            }
+            '    "' + f.name.replaceAll(/\.txt$/, '') + '" to\n' + lines.join(' +\n')
+        }
+        file.setText("// Generated from third_party/licenses and LICENSE. Do not edit.\npackage com.saschah.opennodal\n\n" +
+                "internal val LICENSE_TEXTS: Map<String, String> = mapOf(\n" + entries.join(',\n') + ",\n)\n", 'UTF-8')
+    }
+}
+
 tasks.withType(AbstractTestTask).configureEach {
     testLogging {
         events 'passed', 'failed', 'skipped'
@@ -154,6 +175,7 @@ kotlin {
     sourceSets {
         commonMain {
             kotlin.srcDir(generateBuildVersion)
+            kotlin.srcDir(generateLicenseTexts)
             dependencies {
                 implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0'
                 implementation 'org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0'
