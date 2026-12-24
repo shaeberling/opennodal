@@ -115,6 +115,7 @@ actual object Platform {
 }
 
 actual fun createOrientationSource(): OrientationSource = IosOrientationSource()
+actual fun createGravitySource(): GravitySource = IosGravitySource()
 actual fun createCameraController(): CameraController = IosCameraController()
 
 @OptIn(ExperimentalForeignApi::class)

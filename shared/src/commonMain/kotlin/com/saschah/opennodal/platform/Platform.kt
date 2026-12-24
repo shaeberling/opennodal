@@ -2,6 +2,7 @@ package com.saschah.opennodal.platform
 
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ImageBitmap
 import com.saschah.opennodal.capture.OrientationSample
 import com.saschah.opennodal.math.Intrinsics
@@ -50,6 +51,16 @@ interface OrientationSource {
     val northHeadingOfYDeg: Double?
     /** Records the raw sensor streams to [path] (CSV) until stopped or called with null. */
     fun logTo(path: String?) {}
+}
+
+/** Which way is up, cheaply, for things drawn upright whichever way the phone is held. */
+interface GravitySource {
+    /** Up along the phone's right (x) and top (y) edges, in units of gravity; null until known. */
+    val up: Offset?
+    /** Quarter turns clockwise by which the system has turned the screen's contents on the phone. */
+    fun quarterTurns(): Int
+    fun start()
+    fun stop()
 }
 
 /** What a camera captures, for session.json. */
@@ -129,6 +140,7 @@ interface CameraController {
 }
 
 expect fun createOrientationSource(): OrientationSource
+expect fun createGravitySource(): GravitySource
 expect fun createCameraController(): CameraController
 
 /** Decodes a JPEG, upright (EXIF orientation applied), at most [maxDim] on its long side. */

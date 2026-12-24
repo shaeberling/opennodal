@@ -20,6 +20,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -37,7 +38,7 @@ private const val GAP = 26f
 /**
  * The logo, alive: the dot goes round once, drawing the ring behind it and carrying the light
  * around the sphere; then the light breathes. With [progress] the ring is that far round and the dot leads it, so something
- * that finishes ends as the logo.
+ * that finishes ends as the logo. It stays upright however the phone is turned.
  */
 @Composable
 fun Logo(modifier: Modifier = Modifier, progress: (() -> Float)? = null) {
@@ -46,12 +47,13 @@ fun Logo(modifier: Modifier = Modifier, progress: (() -> Float)? = null) {
     LaunchedEffect(Unit) { intro.animateTo(1f, tween(1300, delayMillis = 120, easing = FastOutSlowInEasing)) }
     val t = rememberInfiniteTransition(label = "logo")
     val glow by t.animateFloat(0f, 1f, infiniteRepeatable(tween(3_200, easing = LinearEasing)), label = "glow")
+    val upright by rememberUpright()
     Canvas(modifier) {
-        drawLogo(
+        rotate(upright) { drawLogo(
             progress = (progress?.invoke() ?: intro.value).coerceIn(0f, 1f),
             glow = 0.7f + 0.3f * sin(glow * 2 * PI.toFloat()),
             ring = if (c.dark) Lime else c.text, dot = if (c.dark) Color.White else Color(0xFFA6D518),
-        )
+        ) }
     }
 }
 

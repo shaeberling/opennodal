@@ -80,6 +80,7 @@ actual object Platform {
 }
 
 actual fun createOrientationSource(): OrientationSource = AndroidOrientationSource(appContext)
+actual fun createGravitySource(): GravitySource = AndroidGravitySource(appContext)
 actual fun createCameraController(): CameraController = AndroidCameraController(appContext)
 
 actual fun decodeImageFile(path: String, maxDim: Int): ImageBitmap? {
