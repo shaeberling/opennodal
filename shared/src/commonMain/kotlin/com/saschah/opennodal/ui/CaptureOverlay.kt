@@ -73,6 +73,8 @@ fun CaptureOverlay(
     k: Intrinsics,
     /** The orientation the preview frame now on the screen was taken at (reads its time: call it while drawing). */
     viewOrientation: () -> Quaternion?,
+    /** How far the preview is turned back in the view, see [ViewMapping]. */
+    quarterTurns: () -> Int,
     /** The drawer's top edge: marks stop there, instead of showing through its glass. */
     bottom: () -> Float,
     modifier: Modifier,
@@ -104,7 +106,7 @@ fun CaptureOverlay(
         val q = viewOrientation() ?: now.orientation ?: return@Canvas
         val g = now.guide
         val nearest = g?.nearest
-        val map = ViewMapping(size.width, size.height, k)
+        val map = ViewMapping(size.width, size.height, k, quarterTurns())
         drawPlacedFrames(now, q, map) { target -> target?.let { motion.taken[it]?.value } ?: 1f }
         clipRect(bottom = bottom().coerceIn(1f, maxOf(1f, size.height))) {
             for (t in targets) {
@@ -192,7 +194,7 @@ private fun DrawScope.markLine(a: Offset, b: Offset, color: Color, width: Float)
 /** The photos taken, where they are on the sphere. [age]: 0..1 since a target's was taken; a new one develops into place. */
 private fun DrawScope.drawPlacedFrames(ui: CaptureUiState, q: Quaternion, map: ViewMapping, age: (Int?) -> Float) {
     val rCur = worldFromCamera(q).transposed()
-    val view = viewFromCameraPixels(map.scale, map.offsetX, map.offsetY)
+    val view = map.viewFromPixels()
     val kv = kMatrix(map.intrinsics)
     for (f in ui.frames) {
         val thumb = f.thumbnail ?: continue

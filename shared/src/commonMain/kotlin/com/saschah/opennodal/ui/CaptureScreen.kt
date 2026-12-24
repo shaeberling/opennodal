@@ -225,6 +225,7 @@ private fun CaptureContent(
             CaptureOverlay(
                 live, ui, session.targets, k,
                 viewOrientation = { camera.previewTimeNs?.let { session.orientationAt(it) } },
+                quarterTurns = { camera.previewQuarterTurns },
                 bottom = { drawerTop },
                 Modifier.fillMaxSize(),
             )

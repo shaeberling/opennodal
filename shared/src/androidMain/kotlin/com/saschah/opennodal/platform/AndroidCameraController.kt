@@ -7,8 +7,12 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureResult
 import android.hardware.camera2.TotalCaptureResult
+import android.hardware.display.DisplayManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Size
+import android.view.Display
 import android.view.Surface
 import androidx.annotation.RequiresApi
 import androidx.camera.camera2.interop.Camera2CameraControl
@@ -33,11 +37,13 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
@@ -164,8 +170,31 @@ class AndroidCameraController(private val context: Context) : CameraController {
     override val previewTimeNs: Long?
         get() = synced?.frame?.let { it.sensorNs + ((lastExposureNs ?: 0L) + (lastSkewNs ?: 0L)) / 2 }
 
+    private val displays = context.getSystemService(DisplayManager::class.java)
+    private fun displayTurns(): Int = displays?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+
+    /**
+     * The activity asks for portrait, but Android 16 no longer heeds that on large screens (an
+     * unfolded phone, a tablet). Surface.ROTATION_* counts the quarter turns clockwise the contents
+     * are drawn with. A half turn changes no configuration, hence a display listener.
+     */
+    override var previewQuarterTurns by mutableIntStateOf(displayTurns())
+        private set
+
     @Composable
     override fun Preview(modifier: Modifier) {
+        DisposableEffect(Unit) {
+            val listener = object : DisplayManager.DisplayListener {
+                override fun onDisplayAdded(displayId: Int) {}
+                override fun onDisplayRemoved(displayId: Int) {}
+                override fun onDisplayChanged(displayId: Int) {
+                    if (displayId == Display.DEFAULT_DISPLAY) previewQuarterTurns = displayTurns()
+                }
+            }
+            displays?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+            previewQuarterTurns = displayTurns()
+            onDispose { displays?.unregisterDisplayListener(listener) }
+        }
         if (Build.VERSION.SDK_INT >= 29) SyncedPreviewContent(modifier) else PreviewViewContent(modifier)
     }
 
@@ -186,14 +215,21 @@ class AndroidCameraController(private val context: Context) : CameraController {
         Canvas(modifier) {
             val f = synced?.frame ?: return@Canvas
             // Fitted like ViewMapping, which the overlay is drawn with.
-            val scale = minOf(size.width / f.bitmap.width, size.height / f.bitmap.height)
+            val turns = previewQuarterTurns
+            val sideways = turns % 2 != 0
+            val scale = minOf(
+                size.width / (if (sideways) f.bitmap.height else f.bitmap.width),
+                size.height / (if (sideways) f.bitmap.width else f.bitmap.height),
+            )
             val w = (f.bitmap.width * scale).roundToInt()
             val h = (f.bitmap.height * scale).roundToInt()
-            drawImage(
-                f.bitmap.asImageBitmap(),
-                dstOffset = IntOffset(((size.width - w) / 2).roundToInt(), ((size.height - h) / 2).roundToInt()),
-                dstSize = IntSize(w, h),
-            )
+            rotate(-90f * turns) {
+                drawImage(
+                    f.bitmap.asImageBitmap(),
+                    dstOffset = IntOffset(((size.width - w) / 2).roundToInt(), ((size.height - h) / 2).roundToInt()),
+                    dstSize = IntSize(w, h),
+                )
+            }
         }
     }
 

@@ -97,6 +97,11 @@ interface CameraController {
      * drawn over the preview must use the orientation of this time, not the newest.
      */
     val previewTimeNs: Long? get() = null
+    /**
+     * Quarter turns counter-clockwise the preview is drawn with, to undo the system turning the
+     * screen's contents: what is drawn over it must turn the same way. Compose state.
+     */
+    val previewQuarterTurns: Int get() = 0
     /** One line on how the preview runs (frame rate, latency), for the session log; null if unknown. */
     fun diagnostics(): String? = null
     /** Takes one frame and writes it to [path] as JPEG. */

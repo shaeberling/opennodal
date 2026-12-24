@@ -68,15 +68,6 @@ fun DrawScope.drawImageHomography(
     }
 }
 
-/** [view] = A * (camera pixel, centre convention) with the fit-centre mapping of the viewfinder. */
-fun viewFromCameraPixels(scale: Float, offsetX: Float, offsetY: Float): Mat3 = Mat3(
-    doubleArrayOf(
-        scale.toDouble(), 0.0, offsetX + 0.5 * scale,
-        0.0, scale.toDouble(), offsetY + 0.5 * scale,
-        0.0, 0.0, 1.0,
-    )
-)
-
 fun kMatrix(k: Intrinsics) = Mat3(doubleArrayOf(k.focalPx, 0.0, k.cx, 0.0, k.focalPx, k.cy, 0.0, 0.0, 1.0))
 
 fun kInverse(k: Intrinsics) = Mat3(

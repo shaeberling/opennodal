@@ -7,10 +7,12 @@ import com.saschah.opennodal.capture.ViewMapping
 import com.saschah.opennodal.core.PlanTarget
 import com.saschah.opennodal.math.DEG
 import com.saschah.opennodal.math.Intrinsics
+import com.saschah.opennodal.math.Mat3
 import com.saschah.opennodal.math.Quaternion
 import com.saschah.opennodal.math.Vec3
 import com.saschah.opennodal.math.cameraForYawPitch
 import com.saschah.opennodal.math.dirFromYawPitch
+import com.saschah.opennodal.math.portraitRoll
 import com.saschah.opennodal.math.worldFromDevice
 import kotlin.math.abs
 import kotlin.test.Test
@@ -53,6 +55,36 @@ class GuidanceTest {
         val map = ViewMapping(1500f, 2000f, k)
         val (dx, dy) = map.screenDirection(pose(0.0, 0.0), dirFromYawPitch(120 * DEG, 0.0))
         assertTrue(dx > 0.99f && abs(dy) < 0.01f)
+    }
+
+    @Test
+    fun theMarksStayOnThePhoneWhenTheScreenTurns() {
+        // The same phone, never moved, with its contents drawn turned: the same spot on the glass.
+        val (w, h) = 1728f to 2364f
+        val dir = dirFromYawPitch(8 * DEG, 15 * DEG)
+        val q = pose(0.0, 0.0)
+        val upright = assertNotNull(ViewMapping(w, h, k).project(q, dir))
+        for (turns in 0..3) {
+            val map = if (turns % 2 == 0) ViewMapping(w, h, k, turns) else ViewMapping(h, w, k, turns)
+            val (x, y) = assertNotNull(map.project(q, dir))
+            // Contents turned clockwise by `turns`: where the glass shows view point (x, y).
+            val glass = when (turns) {
+                1 -> w - y to x
+                2 -> w - x to h - y
+                3 -> y to h - x
+                else -> x to y
+            }
+            assertTrue(abs(glass.first - upright.first) < 0.5f && abs(glass.second - upright.second) < 0.5f, "$turns: $glass, not $upright")
+            // The photos already placed are drawn with the matrix: it must agree.
+            val m = map.viewFromPixels() * Vec3(100.0, 200.0, 1.0)
+            val p = map.fromPixel(100.0, 200.0)
+            assertTrue(abs(m.x - p.first) < 0.01 && abs(m.y - p.second) < 0.01, "$turns: $m, not $p")
+        }
+        // A phone turned counter-clockwise (contents clockwise): the zenith is up on the screen again.
+        val ccw = worldFromDevice(cameraForYawPitch(0.0, 0.0) * Mat3(doubleArrayOf(0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0)))
+        assertTrue(portraitRoll(ccw) < 0, "counter-clockwise")
+        val (dx, dy) = ViewMapping(h, w, k, 1).screenDirection(ccw, Vec3(0.0, 0.0, 1.0))
+        assertTrue(abs(dx) < 0.01f && dy < -0.99f, "$dx, $dy")
     }
 
     @Test

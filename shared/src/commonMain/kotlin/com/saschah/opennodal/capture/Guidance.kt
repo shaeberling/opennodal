@@ -3,6 +3,7 @@ package com.saschah.opennodal.capture
 import com.saschah.opennodal.core.PlanTarget
 import com.saschah.opennodal.math.DEG
 import com.saschah.opennodal.math.Intrinsics
+import com.saschah.opennodal.math.Mat3
 import com.saschah.opennodal.math.Quaternion
 import com.saschah.opennodal.math.Vec3
 import com.saschah.opennodal.math.angleBetween
@@ -19,24 +20,53 @@ data class GuideTarget(val index: Int, val plan: PlanTarget) {
     val dir: Vec3 = dirFromYawPitch(plan.yawDeg.toRad(), plan.pitchDeg.toRad())
 }
 
-/** Where things land on screen: the camera image is fitted (letterboxed) into the view. */
-data class ViewMapping(val viewWidth: Float, val viewHeight: Float, val intrinsics: Intrinsics) {
-    val scale: Float = minOf(viewWidth / intrinsics.width, viewHeight / intrinsics.height)
-    val offsetX: Float = (viewWidth - intrinsics.width * scale) / 2
-    val offsetY: Float = (viewHeight - intrinsics.height * scale) / 2
+/**
+ * Where things land on screen: the camera image is fitted (letterboxed) into the view.
+ *
+ * The image, like the orientation, belongs to the phone held upright. Where the system turns the
+ * screen's contents (large screens do, whatever the app asks for), the image is turned back by
+ * [quarterTurns] counter-clockwise, so it stays put on the phone and on the world behind it.
+ */
+data class ViewMapping(val viewWidth: Float, val viewHeight: Float, val intrinsics: Intrinsics, val quarterTurns: Int = 0) {
+    private val sideways = quarterTurns % 2 != 0
+    val scale: Float =
+        if (sideways) minOf(viewHeight / intrinsics.width, viewWidth / intrinsics.height)
+        else minOf(viewWidth / intrinsics.width, viewHeight / intrinsics.height)
+
+    /** A direction on the upright phone's screen, as the view shows it. */
+    private fun turned(x: Float, y: Float): Pair<Float, Float> = when (quarterTurns.mod(4)) {
+        1 -> y to -x
+        2 -> -x to -y
+        3 -> -y to x
+        else -> x to y
+    }
+
+    /** View coordinates of a camera pixel (u, v), pixel centres at whole numbers. */
+    fun fromPixel(u: Double, v: Double): Pair<Float, Float> {
+        val (x, y) = turned(((u + 0.5 - intrinsics.width / 2.0) * scale).toFloat(), ((v + 0.5 - intrinsics.height / 2.0) * scale).toFloat())
+        return viewWidth / 2 + x to viewHeight / 2 + y
+    }
+
+    /** [fromPixel] as a matrix. */
+    fun viewFromPixels(): Mat3 {
+        val (ox, oy) = fromPixel(0.0, 0.0)
+        val (ux, uy) = turned(scale, 0f)
+        val (vx, vy) = turned(0f, scale)
+        return Mat3(doubleArrayOf(ux.toDouble(), vx.toDouble(), ox.toDouble(), uy.toDouble(), vy.toDouble(), oy.toDouble(), 0.0, 0.0, 1.0))
+    }
 
     /** World direction -> view coordinates, or null when behind the camera. */
     fun project(q: Quaternion, worldDir: Vec3): Pair<Float, Float>? {
         val c = worldFromCamera(q).transposed() * worldDir
         val p = intrinsics.project(c) ?: return null
-        return (offsetX + ((p.first + 0.5) * scale).toFloat()) to (offsetY + ((p.second + 0.5) * scale).toFloat())
+        return fromPixel(p.first, p.second)
     }
 
     /** Direction to turn towards [worldDir], as a unit vector in view coordinates. */
     fun screenDirection(q: Quaternion, worldDir: Vec3): Pair<Float, Float> {
         val c = worldFromCamera(q).transposed() * worldDir
         val n = kotlin.math.sqrt(c.x * c.x + c.y * c.y)
-        return if (n < 1e-9) 0f to 0f else (c.x / n).toFloat() to (c.y / n).toFloat()
+        return if (n < 1e-9) 0f to 0f else turned((c.x / n).toFloat(), (c.y / n).toFloat())
     }
 }
 

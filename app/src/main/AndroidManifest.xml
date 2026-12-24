@@ -21,7 +21,8 @@
         android:largeHeap="true"
         android:theme="@style/AppTheme">
 
-        <!-- Portrait only: capture is defined in the phone's natural portrait frame. -->
+        <!-- Portrait only: capture is defined in the phone's natural portrait frame. Android 16
+             ignores this on large screens; the viewfinder then turns itself back (ViewMapping). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
