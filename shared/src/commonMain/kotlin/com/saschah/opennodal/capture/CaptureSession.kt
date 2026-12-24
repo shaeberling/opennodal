@@ -307,7 +307,7 @@ class CaptureSession(
         if (shutter.busy || g.fire || locking?.isActive == true) return
         if (!locked && g.holdProgress >= 0.5f) {
             locking = scope.launch {
-                camera.lockForSession(settings.adaptiveExposure)
+                camera.lockForSession(settings.adaptiveExposure)?.let { log("Camera", it) }
                 // Until the frames at hand are ones taken with the lock.
                 delay(LOCK_SETTLE_MS)
                 locked = true
@@ -341,7 +341,7 @@ class CaptureSession(
             val current = info ?: return
             locking?.join()
             if (!locked) {
-                camera.lockForSession(settings.adaptiveExposure)
+                camera.lockForSession(settings.adaptiveExposure)?.let { log("Camera", it) }
                 delay(LOCK_SETTLE_MS)
                 locked = true
             }

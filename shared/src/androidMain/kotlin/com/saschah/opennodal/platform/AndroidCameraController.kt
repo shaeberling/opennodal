@@ -54,6 +54,8 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.common.util.concurrent.ListenableFuture
+import com.saschah.opennodal.capture.FocusPoint
+import com.saschah.opennodal.capture.focusPoints
 import com.saschah.opennodal.math.Intrinsics
 import java.io.File
 import java.util.concurrent.Executors
@@ -509,20 +511,37 @@ class AndroidCameraController(private val context: Context) : CameraController {
         return GrayFrame(f.tNs + ((lastExposureNs ?: 0L) + (lastSkewNs ?: 0L)) / 2, f.width, f.height, f.pixels)
     }
 
-    override suspend fun lockForSession(adaptiveExposure: Boolean) {
-        val cam = camera ?: return
-        // Meter and focus on the centre (the user is at the horizon), keep the result.
-        val point = SurfaceOrientedMeteringPointFactory(1f, 1f).createPoint(0.5f, 0.5f)
-        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB)
-            .disableAutoCancel()
-            .build()
-        withTimeoutOrNull(3000) { cam.cameraControl.startFocusAndMetering(action).await() }
+    override suspend fun lockForSession(adaptiveExposure: Boolean): String? {
+        val cam = camera ?: return null
+        // Meter on the centre (the user is at the horizon) and focus there too, unless it is bare. Keep the result.
+        val points = grayFrame()?.let { focusPoints(it) }.orEmpty()
+        val factory = SurfaceOrientedMeteringPointFactory(1f, 1f)
+        val note = StringBuilder()
+        for ((i, p) in points.ifEmpty { listOf(FocusPoint(0.5f, 0.5f, 0f)) }.withIndex()) {
+            val (x, y) = onSensor(p.x, p.y, cam.cameraInfo.getSensorRotationDegrees(Surface.ROTATION_0))
+            val action = FocusMeteringAction.Builder(factory.createPoint(0.5f, 0.5f), FocusMeteringAction.FLAG_AE or FocusMeteringAction.FLAG_AWB)
+                .addPoint(factory.createPoint(x, y), FocusMeteringAction.FLAG_AF)
+                .disableAutoCancel()
+                .build()
+            val sharp = withTimeoutOrNull(if (i == 0) 3000 else 1500) { cam.cameraControl.startFocusAndMetering(action).await()?.isFocusSuccessful }
+            note.append(if (i == 0) "focus" else ", then").append(" at %.2f, %.2f of the picture (detail %.1f): ".format(p.x, p.y, p.detail))
+                .append(when (sharp) { true -> "found"; false -> "not found"; null -> "no answer" })
+            if (sharp == true) break
+        }
         val opts = CaptureRequestOptions.Builder()
             .setCaptureRequestOption(CaptureRequest.CONTROL_AWB_LOCK, true)
             .setCaptureRequestOption(CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE, CaptureRequest.CONTROL_VIDEO_STABILIZATION_MODE_OFF)
         if (!adaptiveExposure) opts.setCaptureRequestOption(CaptureRequest.CONTROL_AE_LOCK, true)
         withTimeoutOrNull(2000) { Camera2CameraControl.from(cam.cameraControl).setCaptureRequestOptions(opts.build()).await() }
-        Platform.log("Camera", "locked focus/AWB" + if (adaptiveExposure) "" else "/AE")
+        return "locked focus/AWB" + (if (adaptiveExposure) "" else "/AE") + "; $note"
+    }
+
+    /** A point of the upright picture on the sensor's, which is turned by [rotation] degrees clockwise to be upright. */
+    private fun onSensor(x: Float, y: Float, rotation: Int): Pair<Float, Float> = when (rotation) {
+        90 -> y to 1 - x
+        180 -> 1 - x to 1 - y
+        270 -> 1 - y to x
+        else -> x to y
     }
 
     override suspend fun unlockForSession() {

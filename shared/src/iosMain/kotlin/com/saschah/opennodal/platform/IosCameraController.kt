@@ -290,8 +290,8 @@ class IosCameraController : CameraController {
         )
     }
 
-    override suspend fun lockForSession(adaptiveExposure: Boolean) {
-        val dev = device ?: return
+    override suspend fun lockForSession(adaptiveExposure: Boolean): String? {
+        val dev = device ?: return null
         val centre = CGPointMake(0.5, 0.5)
         if (dev.lockForConfiguration(null)) {
             if (dev.focusPointOfInterestSupported) dev.focusPointOfInterest = centre
@@ -317,7 +317,7 @@ class IosCameraController : CameraController {
             if (!adaptiveExposure) exposureNote = lockExposure(dev)
             dev.unlockForConfiguration()
         }
-        Platform.log("Camera", "metered for $waited ms; locked focus (lens position %.3f)/AWB; %s".fmt(dev.lensPosition.toDouble(), exposureNote))
+        return "metered for $waited ms; locked focus (lens position %.3f)/AWB; %s".fmt(dev.lensPosition.toDouble(), exposureNote)
     }
 
     /** Locks exposure where auto exposure settled, trading a time over [MAX_EXPOSURE_S] for ISO. Call inside lockForConfiguration. */

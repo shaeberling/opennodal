@@ -111,8 +111,8 @@ interface CameraController {
         set(_) {}
     /** The next preview frame, small and gray; null if there is none. */
     suspend fun grayFrame(): GrayFrame? = null
-    /** Meter where the camera points, then lock focus, white balance and (unless adaptive) exposure. */
-    suspend fun lockForSession(adaptiveExposure: Boolean)
+    /** Meter where the camera points, then lock focus, white balance and (unless adaptive) exposure. Returns what it focused on, for the log. */
+    suspend fun lockForSession(adaptiveExposure: Boolean): String?
     /** Back to continuous focus, exposure and white balance (the first frame was undone). */
     suspend fun unlockForSession() {}
     /**

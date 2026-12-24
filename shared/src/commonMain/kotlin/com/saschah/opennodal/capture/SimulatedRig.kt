@@ -179,7 +179,7 @@ class SimulatedRig(
         }
     }
 
-    override suspend fun lockForSession(adaptiveExposure: Boolean) {}
+    override suspend fun lockForSession(adaptiveExposure: Boolean): String? = null
 
     override suspend fun capture(path: String): CapturedFrame = withContext(Dispatchers.Default) {
         val s = scene ?: return@withContext CapturedFrame(Platform.nowNs(), error = "no scene")
