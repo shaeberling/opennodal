@@ -266,21 +266,13 @@ class AndroidCameraController(private val context: Context) : CameraController {
                 Platform.log("Camera", "no back camera")
                 return@addListener
             }
-            val info = try {
-                p.getCameraInfo(selector)
-            } catch (e: Exception) {
-                null
-            }
-            val zslOk = info?.isZslSupported == true
             // The preview as fast as the phone allows beside a full-size still
             // stream: at 60 fps a frame reaches the screen in about half the time,
             // so the image keeps up with the guide dots. A fixed range also keeps
             // a dim room from dropping the preview to 15 fps (locked exposure
             // then caps at 1/60 or 1/30 s). Fall back step by step.
-            val attempts = listOf(60 to true, 60 to false, 30 to true, 30 to false, null to true, null to false)
-                .filter { (_, zsl) -> zslOk || !zsl }
-            for ((fps, zsl) in attempts) {
-                if (bindWith(p, owner, selector, view, fps, zsl)) {
+            for (fps in listOf(60, 30, null)) {
+                if (bindWith(p, owner, selector, view, fps)) {
                     computeSpec()
                     return@addListener
                 }
@@ -295,8 +287,12 @@ class AndroidCameraController(private val context: Context) : CameraController {
      * at 3-6 Hz the targets then moved 3-5 times as far as the scene under them, and every still is
      * shifted by an amount nothing reports (the phone offers no OIS data). The auto-shutter already
      * waits until the phone is still enough for the exposure without it.
+     *
+     * No zero-shutter-lag either. CameraX 1.6 only buffers frames whose AE and AWB state is
+     * CONVERGED, and lockForSession makes both LOCKED: the buffer then keeps its three frames from
+     * before the lock and hands them out as the next three photos, however long ago that was.
      */
-    private fun bindWith(p: ProcessCameraProvider, owner: LifecycleOwner, selector: CameraSelector, view: Preview.SurfaceProvider, fps: Int?, zsl: Boolean): Boolean {
+    private fun bindWith(p: ProcessCameraProvider, owner: LifecycleOwner, selector: CameraSelector, view: Preview.SurfaceProvider, fps: Int?): Boolean {
         val aspect = AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
         val previewBuilder = Preview.Builder()
             .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build())
@@ -317,7 +313,7 @@ class AndroidCameraController(private val context: Context) : CameraController {
             )
             .setTargetRotation(Surface.ROTATION_0)
             .setJpegQuality(95)
-            .setCaptureMode(if (zsl) ImageCapture.CAPTURE_MODE_ZERO_SHUTTER_LAG else ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
         Camera2Interop.Extender(captureBuilder)
             .setCaptureRequestOption(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE, CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE_OFF)
             .setSessionCaptureCallback(captureCallback)
@@ -326,12 +322,12 @@ class AndroidCameraController(private val context: Context) : CameraController {
             p.unbindAll()
             camera = p.bindToLifecycle(owner, selector, preview, ic)
             imageCapture = ic
-            bound = "bound at ${fps?.let { "$it fps" } ?: "the default frame rate"}, zsl=$zsl"
+            bound = "bound at ${fps?.let { "$it fps" } ?: "the default frame rate"}"
             Platform.log("Camera", bound)
             probeDynamicRange(p, selector)
             true
         } catch (e: Exception) {
-            Platform.log("Camera", "bind at fps=$fps zsl=$zsl failed: $e")
+            Platform.log("Camera", "bind at fps=$fps failed: $e")
             false
         }
     }
@@ -476,7 +472,24 @@ class AndroidCameraController(private val context: Context) : CameraController {
         Platform.log("Camera", "unlocked focus/AE/AWB")
     }
 
+    /**
+     * One photo, taken now. One exposed well before it was asked for shows where the phone pointed
+     * then, not the target: it is dropped and taken again.
+     */
     override suspend fun capture(path: String): CapturedFrame {
+        repeat(MAX_TAKES) {
+            val askedNs = android.os.SystemClock.elapsedRealtimeNanos()
+            val frame = takeOne(path)
+            // Only timestamps on the realtime clock can be compared with it.
+            val early = askedNs - frame.tNs
+            if (!frame.ok || staticSpec?.timestampSource != "realtime" || early <= MAX_EARLY_NS) return frame
+            Platform.log("Camera", "the camera gave a photo from ${early / 1_000_000} ms before it was asked: dropped")
+        }
+        File(path).delete()
+        return CapturedFrame(Platform.nowNs(), error = "the camera only gives old photos")
+    }
+
+    private suspend fun takeOne(path: String): CapturedFrame {
         val ic = imageCapture ?: return CapturedFrame(Platform.nowNs(), error = "camera not ready")
         return suspendCancellableCoroutine { cont ->
             ic.takePicture(executor, object : ImageCapture.OnImageCapturedCallback() {
@@ -514,6 +527,9 @@ class AndroidCameraController(private val context: Context) : CameraController {
 
     private companion object {
         const val LIVE = "capture_result"
+        /** A camera may expose a photo a few frames before the request reaches it, not more. */
+        const val MAX_EARLY_NS = 300_000_000L
+        const val MAX_TAKES = 5
     }
 
     override fun release() {
