@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -83,6 +84,8 @@ data class CaptureUiState(
     val orientation: Quaternion? = null,
     val filled: Set<Int> = emptySet(),
     val frames: List<PlacedFrame> = emptyList(),
+    /** Targets left out with photos on both sides: they leave a hole in the sphere. */
+    val skipped: Set<Int> = emptySet(),
     val capturing: Boolean = false,
     val message: String? = null,
     /** Frames this run took that Undo can still remove. */
@@ -202,10 +205,10 @@ class CaptureSession(
         runStart = existingFrames.size
         lastNumber = existingFrames.mapNotNull { numberOf(it.file) }.maxOrNull() ?: existingFrames.size
         val filled = existingFrames.mapNotNull { it.target }.filter { it in activeTargets }.toSet()
-        state.value = state.value.copy(filled = filled)
+        state.update { now -> now.copy(filled = filled) }
         scope.launch {
             val placed = existingFrames.mapIndexed { i, f -> placedFrame(i, f, spec) }
-            state.value = state.value.copy(frames = placed + state.value.frames)
+            state.update { now -> now.copy(frames = placed + now.frames) }
         }
         orientationSource.start(::onSample)
         // Raw sensor streams, for diagnosing drift on real devices. A continued
@@ -254,6 +257,26 @@ class CaptureSession(
         return targets.filter { it.index in activeTargets && it.index !in f }
     }
 
+    /** The targets left out inside what has been captured so far, see [skippedTargets]. */
+    fun skipped(): Set<Int> {
+        val now = state.value
+        val k = camera.spec.value?.intrinsics ?: return emptySet()
+        return skippedTargets(targets, now.filled, now.frames.map { it.rWorldFromCamera to it.intrinsics }, k).intersect(activeTargets)
+    }
+
+    /** What [CaptureUiState.skipped] was last worked out from. Sensor thread only. */
+    private var skippedFor: Pair<Set<Int>, List<PlacedFrame>>? = null
+
+    private fun updateSkipped() {
+        val now = state.value
+        if (skippedFor?.first === now.filled && skippedFor?.second === now.frames) return
+        skippedFor = now.filled to now.frames
+        val found = skipped()
+        if (found == now.skipped) return
+        state.update { it.copy(skipped = found) }
+        if (found.isNotEmpty()) log("Capture", "left out between photos: target ${found.sorted().joinToString()}")
+    }
+
     /** The guidance's orientation (yaw drift taken out) at [tNs], a moment of the last two seconds; else null. */
     fun orientationAt(tNs: Long): Quaternion? = corrected.at(tNs)
 
@@ -262,8 +285,9 @@ class CaptureSession(
         val qc = drift.correct(s.tNs, s.q)
         corrected.add(OrientationSample(s.tNs, qc))
         val rate = corrected.angularRate() ?: 0.0
-        val g = shutter.update(s.tNs, qc, rate, unfilled())
-        state.value = state.value.copy(guide = g, orientation = qc)
+        updateSkipped()
+        val g = shutter.update(s.tNs, qc, rate, unfilled(), state.value.skipped)
+        state.update { now -> now.copy(guide = g, orientation = qc) }
         lockAhead(g)
         if (g.fire && g.nearest != null) {
             shutter.busy = true
@@ -312,7 +336,7 @@ class CaptureSession(
 
     /** [firedNs]: when the auto-shutter fired, the moment to have a photo of; null: now. */
     private suspend fun takeFrame(target: Int, firedNs: Long? = null) {
-        state.value = state.value.copy(capturing = true)
+        state.update { now -> now.copy(capturing = true) }
         try {
             val current = info ?: return
             locking?.join()
@@ -331,7 +355,7 @@ class CaptureSession(
             val shot = captureSharp(path, target, n, atNs)
             if (!shot.ok) {
                 log("Capture", "frame $n (target $target) failed: ${shot.error}")
-                state.value = state.value.copy(message = "Capture failed: ${shot.error}")
+                state.update { now -> now.copy(message = "Capture failed: ${shot.error}") }
                 return
             }
             val interpolated = buffer.at(shot.tNs, maxExtrapolationNs = 200_000_000L)
@@ -383,13 +407,13 @@ class CaptureSession(
             // until the images say better (register()).
             val shown = frame.copy(q = qc.toArray().toList())
             val placed = if (spec != null) placedFrame(n - 1, shown, spec) else null
-            state.value = state.value.copy(
-                filled = state.value.filled + target,
-                frames = if (placed != null) state.value.frames + placed else state.value.frames,
+            state.update { now -> now.copy(
+                filled = now.filled + target,
+                frames = if (placed != null) now.frames + placed else now.frames,
                 message = null,
                 undoable = (info?.session?.frames?.size ?: 0) - runStart,
-                locked = state.value.locked ?: LockedCamera(shot.exposureS, shot.iso, shot.focusDiopters, settings.adaptiveExposure),
-            )
+                locked = now.locked ?: LockedCamera(shot.exposureS, shot.iso, shot.focusDiopters, settings.adaptiveExposure),
+            ) }
             shots.tryEmit(target)
             info?.session?.camera?.let { cam ->
                 val index = n - 1
@@ -399,10 +423,10 @@ class CaptureSession(
             }
         } catch (e: Exception) {
             log("Capture", "capture failed: $e")
-            state.value = state.value.copy(message = "Capture failed: ${e.message}")
+            state.update { now -> now.copy(message = "Capture failed: ${e.message}") }
         } finally {
             shutter.busy = false
-            state.value = state.value.copy(capturing = false)
+            state.update { now -> now.copy(capturing = false) }
         }
     }
 
@@ -433,7 +457,7 @@ class CaptureSession(
         val again = "$path.again.jpg"
         var retakes = 0
         while (bestBlur > rules.retakeBlurPx && retakes < rules.maxRetakes) {
-            state.value = state.value.copy(message = "Blurred, hold still")
+            state.update { now -> now.copy(message = "Blurred, hold still") }
             if (!waitForStill(best, bestBlur, target)) break
             retakes++
             val shot = camera.capture(again)
@@ -480,6 +504,11 @@ class CaptureSession(
 
     fun finishUp() {
         finishing = true
+    }
+
+    /** Not done after all. */
+    fun resume() {
+        finishing = false
     }
 
     /**
@@ -579,9 +608,9 @@ class CaptureSession(
             val spec = camera.spec.value ?: return
             val fixed = frames.getOrNull(index)?.copy(q = q.toArray().toList()) ?: return
             val placed = placedFrame(index, fixed, spec)
-            state.value = state.value.copy(
-                frames = state.value.frames.map { if (it.frameIndex == index) placed else it },
-            )
+            state.update { now -> now.copy(
+                frames = now.frames.map { if (it.frameIndex == index) placed else it },
+            ) }
             return
         }
         log("Drift", "frame ${index + 1}: no registration against ${near.map { it.first.key + 1 }} (${vision.size} placed)")
@@ -620,9 +649,9 @@ class CaptureSession(
                     "${r.matches} matches" + if (shown) ": tip shown" else "",
             )
             if (shown) {
-                state.value = state.value.copy(
+                state.update { now -> now.copy(
                     parallaxTip = ParallaxTip(index, index + 1, j + 1, r.parallaxDeg, tNs),
-                )
+                ) }
             }
             return
         }
@@ -644,8 +673,7 @@ class CaptureSession(
     }
 
     fun dismissTip(tip: ParallaxTip) {
-        val cur = state.value
-        if (cur.parallaxTip == tip) state.value = cur.copy(parallaxTip = null)
+        state.update { if (it.parallaxTip == tip) it.copy(parallaxTip = null) else it }
     }
 
     /** Frame [index] is still the one taken at [tNs] (not undone, not replaced by a later shot). */
@@ -685,20 +713,20 @@ class CaptureSession(
             drift.reset()
             for ((t, raw, vis) in rest) drift.observe(t, raw, vis)
             val filled = session.frames.mapNotNull { it.target }.filter { it in activeTargets }.toSet()
-            state.value = state.value.copy(
+            state.update { now -> now.copy(
                 filled = filled,
-                frames = state.value.frames.filter { it.frameIndex != index },
+                frames = now.frames.filter { it.frameIndex != index },
                 undoable = session.frames.size - runStart,
                 message = null,
-                parallaxTip = state.value.parallaxTip?.takeIf { it.frameIndex != index },
-            )
+                parallaxTip = now.parallaxTip?.takeIf { it.frameIndex != index },
+            ) }
             shutter.reset()
             log("Capture", "undo: frame ${index + 1} (target ${frame.target}, ${frame.file}) removed")
             if (session.frames.size <= runStart && locked) {
                 camera.unlockForSession()
                 locked = false
                 shutter.pace = rules.firstPace
-                state.value = state.value.copy(locked = null)
+                state.update { now -> now.copy(locked = null) }
                 log("Capture", "no frames left in this run: exposure, focus and white balance unlocked")
             }
         }

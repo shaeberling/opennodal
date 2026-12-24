@@ -226,16 +226,31 @@ private fun CaptureContent(
     LaunchedEffect(finishing, ui.capturing) {
         if (finishing && !ui.capturing) session.info?.id?.let { nav.replace(Screen.Viewer(it, Screen.nextVisit())) }
     }
+    // Done with a hole in the sphere asks first; also only once a photo in flight has landed.
+    var asked by remember { mutableStateOf(false) }
+    var holes by remember { mutableStateOf(0) }
+    LaunchedEffect(asked, ui.capturing) {
+        if (!asked || ui.capturing) return@LaunchedEffect
+        asked = false
+        val left = session.skipped().size
+        if (left == 0) finishing = true
+        else {
+            session.resume()
+            holes = left
+        }
+    }
+    LaunchedEffect(ui.skipped) { if (ui.skipped.isEmpty()) holes = 0 }
     fun done() {
         rig?.stopAutopilot()
         session.finishUp()
-        finishing = true
+        asked = true
     }
     fun close() {
         if (taken == 0) nav.back() else confirmClose = true
     }
     BackHandler {
         when {
+            holes > 0 -> holes = 0
             confirmClose -> confirmClose = false
             drawer.open -> drawer.set(false)
             else -> close()
@@ -339,7 +354,7 @@ private fun CaptureContent(
 
         Iris()
 
-        Scrim(showOnboarding || confirmClose) { confirmClose = false }
+        Scrim(showOnboarding || confirmClose || holes > 0) { confirmClose = false; holes = 0 }
         CenterCard(showOnboarding) {
             Onboarding {
                 showOnboarding = false
@@ -354,6 +369,11 @@ private fun CaptureContent(
                 onDiscard = { confirmClose = false; discard = true; nav.back() },
                 onKeep = { confirmClose = false },
             )
+        }
+        BottomCard(holes > 0, onDismiss = { holes = 0 }) {
+            // Its words stay while it slides away.
+            val n = remember { holes }
+            HoleSheet(n, onTake = { holes = 0 }, onFinish = { holes = 0; session.finishUp(); finishing = true })
         }
     }
 }
@@ -420,6 +440,7 @@ private fun hintFor(ui: CaptureUiState, total: Int): String? {
     if (!g.rollOk) return "Turn the phone upright"
     if (!g.steady && g.errorRad < 6 * PI / 180) return "Hold still"
     g.countdownS?.let { return "Hold still" }
+    if (g.skipped && g.errorRad > 6 * PI / 180) return "You skipped one · follow the arrow"
     return null
 }
 
@@ -489,6 +510,28 @@ private fun StopSheet(shots: Int, canStitch: Boolean, onStitch: () -> Unit, onDi
             ChipButton("Keep shooting", Modifier.weight(1f), onClick = onKeep)
             DangerChip("Discard", Modifier.weight(1f), onClick = onDiscard)
         }
+    }
+}
+
+/** Done, but a target between photos was left out. */
+@Composable
+private fun HoleSheet(count: Int, onTake: () -> Unit, onFinish: () -> Unit) {
+    val c = on
+    val one = count == 1
+    Column(
+        Modifier.fillMaxWidth().padding(8.dp).safeBottom()
+            .glass(c, RoundedCornerShape(32.dp), strong = true).padding(start = 18.dp, end = 18.dp, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SheetGrip()
+        Text(if (one) "1 photo missing" else "$count photos missing", style = Type.button, color = c.warn)
+        Text(
+            (if (one) "It was left out between two others and leaves" else "They were left out between others and leave") +
+                " a hole in your sphere. Follow the arrow to take ${if (one) "it" else "them"}.",
+            style = Type.bodySmall, color = c.text,
+        )
+        AccentButton(if (one) "Take it" else "Take them", Modifier.fillMaxWidth(), height = 50.dp, onClick = onTake)
+        ChipButton("Finish anyway", Modifier.fillMaxWidth(), onClick = onFinish)
     }
 }
 

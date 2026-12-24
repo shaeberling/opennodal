@@ -7,6 +7,7 @@ import com.saschah.opennodal.math.Mat3
 import com.saschah.opennodal.math.Quaternion
 import com.saschah.opennodal.math.Vec3
 import com.saschah.opennodal.math.angleBetween
+import com.saschah.opennodal.math.cameraForYawPitch
 import com.saschah.opennodal.math.dirFromYawPitch
 import com.saschah.opennodal.math.opticalAxis
 import com.saschah.opennodal.math.portraitRoll
@@ -18,6 +19,52 @@ import kotlin.math.pow
 /** A capture target and its world direction. */
 data class GuideTarget(val index: Int, val plan: PlanTarget) {
     val dir: Vec3 = dirFromYawPitch(plan.yawDeg.toRad(), plan.pitchDeg.toRad())
+}
+
+/**
+ * The targets left out in the middle of a capture: with photos on both sides in their row (at most
+ * 120 degrees apart, so the open ends of an unfinished sphere never count), or the zenith with
+ * the whole row below it taken. Only those whose view [frames] (world from camera, and the
+ * intrinsics) do not cover anyway. The nadir is not asked for: the stitcher fills it.
+ */
+fun skippedTargets(targets: List<GuideTarget>, filled: Set<Int>, frames: List<Pair<Mat3, Intrinsics>>, k: Intrinsics): Set<Int> {
+    if (filled.size < 2) return emptySet()
+    val left = ArrayList<GuideTarget>()
+    val (poles, rows) = targets.groupBy { it.plan.row }.values.partition { abs(it[0].plan.pitchDeg) > 89 }
+    for (r in rows) {
+        val row = r.sortedBy { it.plan.yawDeg }
+        val n = row.size
+        val missing = row.count { it.index !in filled }
+        if (missing == 0 || missing == n) continue
+        for (i in 0 until n) {
+            // Runs of targets not taken, each from the photo before it.
+            if (row[i].index !in filled) continue
+            var len = 0
+            while (row[(i + 1 + len) % n].index !in filled) len++
+            if (len == 0) continue
+            if ((len + 1) * 360.0 / n <= 120.0 || (missing == 1 && n >= 4)) for (j in 1..len) left += row[(i + j) % n]
+        }
+    }
+    val zenith = poles.firstOrNull { it[0].plan.pitchDeg > 0 }
+    val top = rows.maxByOrNull { it[0].plan.pitchDeg }
+    if (zenith != null && top != null && zenith.none { it.index in filled } && top.all { it.index in filled }) left += zenith[0]
+    if (left.isEmpty()) return emptySet()
+
+    val views = frames.map { (r, i) -> r.transposed() to i }
+    return left.filter { t ->
+        val r = cameraForYawPitch(t.plan.yawDeg.toRad(), t.plan.pitchDeg.toRad())
+        val grid = 24
+        var bare = 0
+        for (y in 0 until grid) for (x in 0 until grid) {
+            val d = r * k.unproject((x + 0.5) * k.width / grid, (y + 0.5) * k.height / grid)
+            val seen = views.any { (inv, i) ->
+                i.project(inv * d)?.let { (u, v) -> u >= 0 && v >= 0 && u <= i.width - 1 && v <= i.height - 1 } == true
+            }
+            if (!seen) bare++
+        }
+        // The high row nearly closes over the zenith: a small hole, but in the middle of the sky.
+        bare > if (t.plan.pitchDeg > 89) 1.0 else 0.02 * grid * grid
+    }.map { it.index }.toSet()
 }
 
 /**
@@ -84,6 +131,8 @@ data class ShutterRules(
     val maxErrorRad: Double = 2.0 * DEG,
     /** How far it may wander once the countdown runs, so a small wobble does not restart it. */
     val keepErrorRad: Double = 3.5 * DEG,
+    /** This close to a target, it is the one meant, even with another left out elsewhere. */
+    val atTargetRad: Double = 6.0 * DEG,
     /** How still the phone must be before the camera is locked (exposure not known yet). */
     val maxRateRadPerS: Double = 3.0 * DEG,
     /**
@@ -174,6 +223,8 @@ data class GuideState(
     val holdNs: Long = 0,
     /** The angular rate allowed right now. */
     val maxRateRadPerS: Double = 0.0,
+    /** [nearest] is one that was left out between photos. */
+    val skipped: Boolean = false,
 )
 
 /**
@@ -208,9 +259,15 @@ class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
         readySinceNs = null
     }
 
-    fun update(tNs: Long, q: Quaternion, rateRadPerS: Double, unfilled: List<GuideTarget>): GuideState {
+    /** [skipped]: targets to lead to before any other. One the camera is already at still goes first. */
+    fun update(
+        tNs: Long, q: Quaternion, rateRadPerS: Double, unfilled: List<GuideTarget>, skipped: Set<Int> = emptySet(),
+    ): GuideState {
         val axis = opticalAxis(q)
-        val nearest = unfilled.minByOrNull { angleBetween(axis, it.dir) }
+        val closest = unfilled.minByOrNull { angleBetween(axis, it.dir) }
+        val nearest =
+            if (closest == null || skipped.isEmpty() || angleBetween(axis, closest.dir) < rules.atTargetRad) closest
+            else unfilled.filter { it.index in skipped }.minByOrNull { angleBetween(axis, it.dir) } ?: closest
         if (nearest == null) {
             reset()
             return GuideState(null, 0.0, rateRadPerS, 0.0, true, false, 0f, false)
@@ -243,6 +300,6 @@ class AutoShutter(private val rules: ShutterRules = ShutterRules()) {
         if (fire) reset()
         val progress = if (since == null) 0f else (held.toFloat() / holdNs).coerceIn(0f, 1f)
         val countdown = if (since == null || done) null else ((holdNs - held) / 1e9).coerceAtLeast(0.0)
-        return GuideState(nearest, err, rateRadPerS, roll, rollOk, steady, progress, fire, countdown, onTarget, holdNs, limit)
+        return GuideState(nearest, err, rateRadPerS, roll, rollOk, steady, progress, fire, countdown, onTarget, holdNs, limit, nearest.index in skipped)
     }
 }

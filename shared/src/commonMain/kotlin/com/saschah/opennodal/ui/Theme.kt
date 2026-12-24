@@ -279,7 +279,7 @@ fun ChipButton(text: String, modifier: Modifier = Modifier, glyph: Glyph? = null
         modifier.height(46.dp).graphicsLayer { alpha = if (enabled) 1f else 0.4f }.clip(CircleShape).background(c.chip)
             .pressable(enabled, onClick).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
     ) {
         if (glyph != null) GlyphIcon(glyph, c.text, Modifier.size(17.dp))
         Text(text, style = Type.body, color = c.text, maxLines = 1)

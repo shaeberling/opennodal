@@ -308,7 +308,7 @@ private fun MorphingSettings(settings: Settings, state: DrawerState, canChangePl
 /**
  * Every target where it is on the sphere (an equirectangular map: one at each pole, the most on
  * the horizon, as the plan made them), the camera's view as a frame, and the next target
- * breathing. A new shot pops its dot and sends out a ring.
+ * breathing. A new shot pops its dot and sends out a ring. One left out between photos is amber.
  */
 @Composable
 private fun PlanMap(ui: CaptureUiState, live: State<CaptureUiState>, targets: List<GuideTarget>, k: Intrinsics?, modifier: Modifier) {
@@ -354,6 +354,8 @@ private fun PlanMap(ui: CaptureUiState, live: State<CaptureUiState>, targets: Li
                     drawCircle(c.accentInk.copy(alpha = 1f - r), base + 12.dp.toPx() * r, p, style = Stroke(1.5.dp.toPx()))
                 }
                 drawCircle(c.accentInk, base * pop, p)
+            } else if (tg.index in ui.skipped) {
+                drawCircle(c.warn, base + breathe * 1.8.dp.toPx(), p)
             } else if (tg.index == nextIndex) {
                 drawCircle(c.text, base + breathe * 1.6.dp.toPx(), p, style = Stroke(1.5.dp.toPx()))
             } else {

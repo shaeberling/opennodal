@@ -4,6 +4,7 @@ import com.saschah.opennodal.capture.AutoShutter
 import com.saschah.opennodal.capture.ShutterRules
 import com.saschah.opennodal.capture.GuideTarget
 import com.saschah.opennodal.capture.ViewMapping
+import com.saschah.opennodal.capture.skippedTargets
 import com.saschah.opennodal.core.PlanTarget
 import com.saschah.opennodal.math.DEG
 import com.saschah.opennodal.math.Intrinsics
@@ -292,4 +293,58 @@ class GuidanceTest {
     private val unusedVec = Vec3.ZERO
     @Suppress("unused")
     private val unusedQ = Quaternion.IDENTITY
+
+    // Rows of 11 at the horizon and 30 degrees below it, 5 at 60 above and one at the zenith; photos 44 x 56 degrees.
+    private val narrow = Intrinsics.fromHfov(1500, 2000, 43.8)
+    private val plan = buildList {
+        fun row(row: Int, pitch: Double, n: Int) { for (i in 0 until n) add(GuideTarget(size, PlanTarget(wrap(i * 360.0 / n), pitch, row, i))) }
+        row(0, 90.0, 1)
+        row(1, 60.0, 5)
+        row(2, 0.0, 11)
+        row(3, -30.0, 11)
+    }
+    private fun wrap(d: Double) = if (d >= 180) d - 360 else d
+    private fun at(row: Int, i: Int) = plan.first { it.plan.row == row && it.plan.indexInRow == i }.index
+    private fun skippedAfter(vararg taken: Int): Set<Int> = skippedTargets(
+        plan, taken.toSet(), taken.map { t -> plan[t].plan.let { cameraForYawPitch(it.yawDeg * DEG, it.pitchDeg * DEG) } to narrow }, narrow,
+    )
+
+    @Test
+    fun aTargetBetweenTwoPhotosIsMissed() {
+        val horizon = intArrayOf(at(2, 10), at(2, 0), at(2, 1), at(2, 2))
+        assertEquals(emptySet(), skippedAfter(*horizon))
+        // Below: one on either side of the middle, also across the seam of the yaw.
+        assertEquals(setOf(at(3, 0)), skippedAfter(*horizon, at(3, 1), at(3, 10)))
+        assertEquals(setOf(at(3, 6)), skippedAfter(at(3, 5), at(3, 7)))
+        assertEquals(emptySet(), skippedAfter(*horizon, at(3, 1), at(3, 10), at(3, 0)))
+        // Two in a row are still a hole; three are where the user has not been.
+        assertEquals(setOf(at(2, 1), at(2, 2)), skippedAfter(at(2, 0), at(2, 3)))
+        assertEquals(emptySet(), skippedAfter(at(2, 0), at(2, 4)))
+    }
+
+    @Test
+    fun theOpenEndsOfASphereAreNotMissed() {
+        // Four of the five high ones: the last closes the ring. With three, the rest is just not done.
+        assertEquals(setOf(at(1, 4)), skippedAfter(at(1, 0), at(1, 1), at(1, 2), at(1, 3)))
+        assertEquals(emptySet(), skippedAfter(at(1, 0), at(1, 1), at(1, 2)))
+        val high = IntArray(5) { at(1, it) }
+        assertEquals(setOf(at(0, 0)), skippedAfter(*high))
+        assertEquals(emptySet(), skippedAfter(*IntArray(11) { at(3, it) }), "the ground is filled in")
+    }
+
+    @Test
+    fun aHolePhotographedByHandIsNotMissed() {
+        val frames = listOf(0.0, 32.7, 65.5).map { cameraForYawPitch(it * DEG, 0.0) to narrow }
+        assertEquals(emptySet(), skippedTargets(plan, setOf(at(2, 0), at(2, 2)), frames, narrow))
+    }
+
+    @Test
+    fun leadsToTheMissedOneFirst() {
+        val s = AutoShutter()
+        val left = listOf(GuideTarget(0, PlanTarget(0.0, 0.0, 2, 0)), GuideTarget(1, PlanTarget(60.0, 0.0, 2, 2)))
+        s.update(0L, pose(45.0, 0.0), 0.0, left, setOf(0)).let { assertEquals(0, it.nearest?.index); assertTrue(it.skipped) }
+        assertEquals(1, s.update(1L, pose(45.0, 0.0), 0.0, left).nearest?.index)
+        // Held on another target, that one is taken all the same.
+        s.update(2L, pose(59.0, 0.0), 0.0, left, setOf(0)).let { assertEquals(1, it.nearest?.index); assertFalse(it.skipped); assertTrue(it.onTarget) }
+    }
 }

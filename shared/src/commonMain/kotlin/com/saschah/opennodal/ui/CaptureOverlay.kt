@@ -3,7 +3,10 @@ package com.saschah.opennodal.ui
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.runtime.Composable
@@ -48,7 +51,8 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 // The live view's drawing: the photos already taken, the targets, the crosshair, the level and the
-// arrow to the next target. Lime is the signal, as everywhere; amber means "not yet".
+// arrow to the next target. Lime is the signal, as everywhere; amber means "not yet",
+// or a target left out between photos.
 //
 // It lies over whatever the camera sees, a lamp or a white wall included, so every mark is drawn
 // over its own dark halo (the mark functions below): nothing here is drawn without one.
@@ -101,6 +105,9 @@ fun CaptureOverlay(
     }
     val aligned by remember { derivedStateOf { (live.value.guide?.errorRad ?: 1.0) < 2 * PI / 180 } }
     val lock by animateFloatAsState(if (aligned) 1f else 0f, Motion.bouncy(), label = "lock")
+    // One left out calls for attention: a ring keeps going out from it.
+    val call = if (ui.skipped.isEmpty()) null
+        else rememberInfiniteTransition(label = "skipped").animateFloat(0f, 1f, infiniteRepeatable(tween(1500, easing = LinearOutSlowInEasing)), label = "call")
     Canvas(modifier) {
         val now = live.value
         val q = viewOrientation() ?: now.orientation ?: return@Canvas
@@ -123,9 +130,11 @@ fun CaptureOverlay(
                 val f = motion.focus[t.index]?.value ?: 0f
                 val isNext = t.index == nearest?.index
                 // On target the ring draws in around the crosshair, as if it caught it.
-                val radius = (9 + 7 * f - 2.5f * f * lock).dp.toPx()
-                markCircle(c, radius, lerp(Color.White, Signal, f.coerceIn(0f, 1f) * lock.coerceIn(0f, 1f)),
-                    2.5.dp.toPx(), alpha = (0.8f + 0.2f * f).coerceIn(0f, 1f))
+                val skipped = t.index in now.skipped
+                val radius = ((if (skipped) 13 else 9) + (if (skipped) 3 else 7) * f - 2.5f * f * lock).dp.toPx()
+                if (skipped) call?.value?.let { a -> markCircle(c, radius + (26 * a).dp.toPx(), Warn, 2.dp.toPx(), alpha = 1 - a) }
+                markCircle(c, radius, lerp(if (skipped) Warn else Color.White, Signal, f.coerceIn(0f, 1f) * lock.coerceIn(0f, 1f)),
+                    (if (skipped) 4f else 2.5f).dp.toPx(), alpha = (0.8f + 0.2f * f).coerceIn(0f, 1f))
                 if (isNext) {
                     val prog = g?.holdProgress ?: 0f
                     if (prog > 0f) markArc(c, 22.dp.toPx(), -90f, 360f * prog, Signal, 4.dp.toPx())
@@ -160,7 +169,7 @@ fun CaptureOverlay(
                     (g?.errorRad ?: 0.0) > 20 * PI / 180
                 if (far) {
                     val (dx, dy) = map.screenDirection(q, nearest.dir)
-                    drawArrow(center, dx, dy)
+                    drawArrow(center, dx, dy, if (g?.skipped == true) Warn else Signal)
                 }
             }
         }
@@ -251,11 +260,10 @@ private fun DrawScope.drawRollGauge(c: Offset, rollRad: Double, ok: Boolean, mea
     drawText(label, topLeft = Offset(lx, ly))
 }
 
-private fun DrawScope.drawArrow(from: Offset, dx: Float, dy: Float) {
+private fun DrawScope.drawArrow(from: Offset, dx: Float, dy: Float, col: Color) {
     val len = 70.dp.toPx()
     val start = Offset(from.x + dx * 30.dp.toPx(), from.y + dy * 30.dp.toPx())
     val end = Offset(start.x + dx * len, start.y + dy * len)
-    val col = Signal
     val ang = atan2(dy, dx)
     val head = 18.dp.toPx()
     val path = Path().apply {
