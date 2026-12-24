@@ -162,6 +162,20 @@ struct Problem {
         H->block<3, 3>(3 * i, 3 * i) += Ji.transpose() * Ji;
         g->segment<3>(3 * i) += Ji.transpose() * e;
       }
+      std::vector<int> count(L.nFrames, 0);
+      for (const PairMatch& pm : pairs) count[pm.i] += (int)pm.inliers.size(), count[pm.j] += (int)pm.inliers.size();
+      for (int i = 0; i < L.nFrames; ++i) {
+        if (i >= (int)opt.tiltLimited.size() || !opt.tiltLimited[i]) continue;
+        const Vec3 w = frames[i].R * frames[i].downCam;
+        const double off = (w - opt.tiltDown).norm(), over = off - opt.tiltLimitRad;
+        if (over <= 0) continue;
+        const double weight = f0 * std::sqrt((double)std::max(1, count[i]));
+        cost += weight * weight * over * over;
+        if (!H) continue;
+        const Eigen::RowVector3d J = -weight * ((w - opt.tiltDown) / off).transpose() * skew(w);
+        H->block<3, 3>(3 * i, 3 * i) += J.transpose() * J;
+        g->segment<3>(3 * i) += J.transpose() * (weight * over);
+      }
     }
     for (size_t k = 0; k < opt.sequence.size(); ++k) {
       auto [a, b] = opt.sequence[k];

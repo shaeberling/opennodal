@@ -1,5 +1,6 @@
 #include <random>
 
+#include "bundle.h"
 #include "geometry.h"
 #include "opennodal/opennodal.h"
 #include "planner.h"
@@ -114,6 +115,52 @@ TEST(rotation_ransac_recovers_rotation_with_outliers) {
   CHECK(rad2deg(angleBetween(res.R, R)) < 0.02);
   CHECK(res.inliers.size() >= 140 && res.inliers.size() <= 160);
   CHECK(res.iterations < 100);
+}
+
+// A desk half a metre from a lens that moved between two shots once rolled the
+// second one by 9 degrees, and gravity was outvoted by the matches on it.
+TEST(gravity_can_hold_a_frame_its_matches_lean_over) {
+  for (bool limited : {false, true}) {
+    const double lean = 9;
+    std::vector<RegFrame> f(2);
+    Intrinsics K;
+    K.f = 1000, K.cx = 499.5, K.cy = 749.5;
+    const Mat3 level = worldFromCamera(Quat(Eigen::AngleAxisd(kPi / 2, Vec3::UnitX())));
+    const Mat3 turned = Eigen::AngleAxisd(deg2rad(20.0), Vec3::UnitZ()).toRotationMatrix() * level;
+    // What the matches say about the second frame: rolled about its own axis.
+    const Mat3 seen = turned * Eigen::AngleAxisd(deg2rad(lean), Vec3::UnitZ()).toRotationMatrix();
+    f[0].R = f[0].R_imu = level;
+    f[1].R_imu = turned;
+    f[1].R = seen;
+    PairMatch pm;
+    pm.i = 0, pm.j = 1;
+    for (int x = 0; x < 20; ++x)
+      for (int y = 0; y < 20; ++y) {
+        const double u = 25 + 50 * x, v = 37 + 75 * y;
+        double ub, vb;
+        if (!K.project(seen.transpose() * level * K.unproject(u, v), ub, vb)) continue;
+        if (ub < 0 || vb < 0 || ub > 999 || vb > 1499) continue;
+        f[0].pts.emplace_back(u, v);
+        f[1].pts.emplace_back(ub, vb);
+        pm.inliers.push_back({(int)f[0].pts.size() - 1, (int)f[1].pts.size() - 1});
+      }
+    CHECK(pm.inliers.size() > 100);
+    for (auto& F : f) {
+      F.fullSize = cv::Size(1000, 1500);
+      F.downCam = F.R_imu.transpose() * Vec3(0, 0, -1);
+      F.matched = true;
+    }
+    std::vector<PairMatch> pairs{pm};
+    BundleOptions bo;
+    bo.tiltPrior = true;
+    if (limited) bo.tiltLimited = {false, true};
+    bo.refineFocal = bo.refineDistortion = bo.refineFrameFocal = false;
+    bundleAdjust(f, pairs, K, bo);
+    const double tilt = rad2deg(angleBetween(Vec3(f[1].R * f[1].downCam), Vec3(0, 0, -1)));
+    std::fprintf(stderr, "  %s: solved %.2f deg\n", limited ? "held by gravity" : "matches alone", tilt);
+    if (limited) CHECK(tilt < 3);
+    else CHECK(std::abs(tilt - lean) < 0.5);
+  }
 }
 
 TEST(equirect_canvas_round_trip) {

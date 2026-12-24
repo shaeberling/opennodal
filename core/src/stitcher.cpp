@@ -111,8 +111,8 @@ json alignmentKey(const Session& S, const os_stitch_options& o) {
   // Bump "version" whenever registration or calibration changes: an alignment
   // from an older core is otherwise reused as is (v1: before drift modelling and
   // the focal-length guard; v2: before failed pairs were retried and flow joined
-  // the bundle).
-  return {{"version", 3}, {"width", S.width}, {"height", S.height}, {"focal_px", S.focal_px},
+  // the bundle; v3: before a badly fitting frame could be held by gravity).
+  return {{"version", 4}, {"width", S.width}, {"height", S.height}, {"focal_px", S.focal_px},
           {"cx", S.cx}, {"cy", S.cy}, {"imu", o.use_imu_prior != 0}, {"photometric", o.photometric != 0},
           {"deghost", o.deghost != 0},
           {"recenter_yaw", o.recenter_yaw != 0}, {"frames", frames}};
@@ -665,6 +665,54 @@ int stitchSession(const std::string& dir, const std::string& outputPath, const o
       }
       progress(0.44, "match");
       lap("match");
+
+      // Near things that moved by parallax can lean a frame over: a desk half a
+      // metre away once rolled one by 9 degrees. Such a frame stands out twice,
+      // in how badly it fits its neighbours and in how far it is from gravity.
+      // Both are needed: well-matched frames know their tilt better than the IMU.
+      if (useImu) {
+        std::vector<double> sum(N, 0), rms(N, 0), lean(N, 0);
+        std::vector<int> cnt(N, 0);
+        for (auto& pm : pairs) {
+          Intrinsics Ka = K, Kb = K;
+          Ka.f *= frames[pm.i].focalScale;
+          Kb.f *= frames[pm.j].focalScale;
+          for (auto& m : pm.inliers) {
+            const Vec2 &pa = frames[pm.i].pts[m.first], &pb = frames[pm.j].pts[m.second];
+            const double e = angleBetween(Vec3(frames[pm.i].R * Ka.unproject(pa.x(), pa.y())),
+                                          Vec3(frames[pm.j].R * Kb.unproject(pb.x(), pb.y())));
+            for (int f : {pm.i, pm.j}) sum[f] += e * e, ++cnt[f];
+          }
+        }
+        Vec3 down = Vec3::Zero();
+        for (int i = 0; i < N; ++i) down += frames[i].R * frames[i].downCam;
+        down.normalize();
+        std::vector<double> rs, ls;
+        for (int i = 0; i < N; ++i) {
+          lean[i] = angleBetween(Vec3(frames[i].R * frames[i].downCam), down);
+          if (cnt[i] == 0) continue;
+          rms[i] = std::sqrt(sum[i] / cnt[i]);
+          rs.push_back(rms[i]);
+          ls.push_back(lean[i]);
+        }
+        std::sort(rs.begin(), rs.end());
+        std::sort(ls.begin(), ls.end());
+        for (int i = 0; i < N && getenv("OS_PAIR_LOG"); ++i)
+          fprintf(stderr, "[lean] %2d matches %4d rms %.3f deg (x%.1f) lean %.2f deg (x%.1f)\n", i, cnt[i], rad2deg(rms[i]),
+                  rms[i] / rs[rs.size() / 2], rad2deg(lean[i]), lean[i] / ls[ls.size() / 2]);
+        std::vector<bool> leaning(N, false);
+        json held = json::array();
+        for (int i = 0; i < N && rs.size() >= 4; ++i) {
+          leaning[i] = cnt[i] > 0 && lean[i] > deg2rad(3.0) && lean[i] > 3 * ls[ls.size() / 2] && rms[i] > 3 * rs[rs.size() / 2];
+          if (leaning[i]) held.push_back(i);
+        }
+        if (!held.empty()) {
+          bo.tiltLimited = leaning;
+          bo.tiltDown = down;
+          br = runBundle();
+          rep["held_by_gravity"] = held;
+        }
+      }
 
       // Drop gross outliers and refine once more.
       {

@@ -18,6 +18,11 @@ struct BundleOptions {
   // The accelerometer keeps this honest even while the yaw drifts.
   bool tiltPrior = false;
   double tiltSigmaRad = 0.026;  // ~1.5 deg
+  // The prior weighs about as much as one match. For the frames named here gravity
+  // weighs as much as all their matches together once they lean past tiltLimitRad.
+  std::vector<bool> tiltLimited;  // per frame; empty = none
+  double tiltLimitRad = 0.044;    // ~2.5 deg
+  Vec3 tiltDown = Vec3(0, 0, -1); // down in the frames' world, for that limit
   // Relative IMU priors between consecutive shots (capture order): a gyro is
   // accurate over the few seconds between two shots even when it has drifted
   // overall, so a frame with no matches stays where its neighbours put it.
