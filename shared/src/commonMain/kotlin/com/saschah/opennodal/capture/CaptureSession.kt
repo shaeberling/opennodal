@@ -146,6 +146,7 @@ class CaptureSession(
 
     var info: SessionInfo? = existing
         private set
+    private var closed = false
     var targets: List<GuideTarget> = emptyList()
         private set
     private var activeTargets: Set<Int> = emptySet()
@@ -758,6 +759,8 @@ class CaptureSession(
     }
 
     fun close() {
+        if (closed) return
+        closed = true
         if (started) {
             log(
                 "Capture", "end: ${info?.session?.frames?.size} frames, ${state.value.filled.size}/${activeTargets.size} " +

@@ -1,6 +1,8 @@
 package com.saschah.opennodal.session
 
+import com.saschah.opennodal.platform.Platform
 import okio.FileSystem
+import okio.IOException
 import okio.Path
 import okio.Path.Companion.toPath
 
@@ -67,7 +69,19 @@ class SessionStore(val root: Path, private val fs: FileSystem = FileSystem.SYSTE
     }
 
     fun delete(id: String) {
-        fs.deleteRecursively(root / id)
+        val dir = root / id
+        // Without this file it is no session any more, whatever becomes of the rest.
+        fs.delete(dir / "session.json")
+        // A photo or its features may still be on their way in: then once more.
+        var failed: IOException? = null
+        repeat(3) {
+            try {
+                return fs.deleteRecursively(dir)
+            } catch (e: IOException) {
+                failed = e
+            }
+        }
+        Platform.log("Store", "delete $id: $failed")
     }
 
     fun exists(path: Path) = fs.exists(path)

@@ -66,10 +66,13 @@ class AndroidOrientationSource(context: Context) : OrientationSource, SensorEven
         val h = thread?.looper?.let { Handler(it) }
         val open = {
             log?.close()
+            // A capture cancelled at once may already be deleted, its directory too.
             log = path?.let {
-                java.io.File(it).bufferedWriter().also { w ->
-                    w.write("sensor,t_ns,v0,v1,v2,v3,v4,v5,accuracy\n")
-                }
+                runCatching {
+                    java.io.File(it).bufferedWriter().also { w ->
+                        w.write("sensor,t_ns,v0,v1,v2,v3,v4,v5,accuracy\n")
+                    }
+                }.getOrNull()
             }
             if (log != null) {
                 // Extra streams only while logging, for comparison: the uncalibrated

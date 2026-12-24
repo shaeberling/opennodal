@@ -129,8 +129,6 @@ private fun CaptureContent(
     val c = on
     val settings by graph.settings.settings.collectAsState()
     var sessionKey by remember { mutableStateOf(settings.planKey()) }
-    // Discarding asks the session's directory to go once the session has closed.
-    var discard by remember { mutableStateOf(false) }
     val session = remember(sessionKey) {
         CaptureSession(graph.core, graph.store, camera, orientation, settings, null, null)
     }
@@ -148,6 +146,7 @@ private fun CaptureContent(
     val drawer = rememberDrawerState()
     var drawerTop by remember { mutableFloatStateOf(Float.MAX_VALUE) }
     var confirmClose by remember { mutableStateOf(false) }
+    var discarded by remember { mutableStateOf(false) }
     val taken = ui.undoable
     val canChangePlan = taken == 0 && !ui.capturing
 
@@ -160,8 +159,8 @@ private fun CaptureContent(
             val id = session.info?.id
             val empty = session.info?.session?.frames.isNullOrEmpty()
             session.close()
-            // A sphere is never continued: one with no photos, or thrown away, goes.
-            if (id != null && (empty || discard)) graph.store.delete(id)
+            // A sphere is never continued: one with no photos goes. Of a discarded one, what a photo in flight still wrote.
+            if (id != null && (empty || discarded)) graph.store.delete(id)
         }
     }
     DisposableEffect(Unit) {
@@ -245,8 +244,17 @@ private fun CaptureContent(
         session.finishUp()
         asked = true
     }
+    // Gone before the gallery lists what there is: this screen itself only goes once it has faded out.
+    fun discard() {
+        discarded = true
+        rig?.stopAutopilot()
+        session.close()
+        session.info?.id?.let { graph.store.delete(it) }
+        nav.back()
+    }
     fun close() {
-        if (taken == 0) nav.back() else confirmClose = true
+        // With no photo yet; one still in flight goes too.
+        if (taken == 0) discard() else confirmClose = true
     }
     BackHandler {
         when {
@@ -366,7 +374,7 @@ private fun CaptureContent(
                 shots = taken,
                 canStitch = (session.info?.session?.frames?.size ?: 0) >= 2,
                 onStitch = { confirmClose = false; done() },
-                onDiscard = { confirmClose = false; discard = true; nav.back() },
+                onDiscard = { confirmClose = false; discard() },
                 onKeep = { confirmClose = false },
             )
         }
