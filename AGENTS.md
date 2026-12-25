@@ -123,6 +123,10 @@ the 8192-wide stitch, the viewer, and a save to the gallery.
 - **iOS needs `NSMotionUsageDescription`** or the system ends the app on the first CoreMotion
   reading, and `CADisableMinimumFrameDurationOnPhone` or Compose throws at start-up. The window is
   made by `SceneDelegate` (iOS 27 SDK traps without scene lifecycle).
+- **Skia and OpenCV each bring libjpeg-turbo and zlib,** and in one iOS binary the linker keeps one
+  copy per name, a different one in debug and release. With Skia's, `cv::imread` fails on every photo
+  ("could not read frames/0001.jpg"). So `core/CMakeLists.txt` links the core and OpenCV into one
+  object that exports only `os_*`; check with `nm -gU libopennodal_all.a`. Test release builds too.
 - **iOS image bitmaps must be immutable.** Compose wraps a Skia bitmap in a new Image on every
   draw call; a mutable one is copied and uploaded to the GPU each time. The viewer draws 6 × 64
   cells, so that was 50–120 ms of copying per frame and a memory kill. `skiaBitmap` in

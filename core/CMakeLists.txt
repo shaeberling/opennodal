@@ -86,14 +86,26 @@ if(NOT MSVC)
   target_compile_options(opennodal_core PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-enum-enum-conversion)
 endif()
 
-# iOS: cinterop links one archive, so merge the core with OpenCV's archives.
+# iOS: cinterop links one archive, so merge the core with the parts of OpenCV it uses. One object
+# that exports only the C API: the app also links Skia, which brings its own libjpeg-turbo and zlib
+# under the same names, and of two the linker keeps one. With Skia's, OpenCV can read no photo.
 if(APPLE AND _mobile)
   file(GLOB _ocv_archives "${OPENNODAL_OPENCV_DIR}/lib/*.a" "${OPENNODAL_OPENCV_DIR}/lib/opencv4/3rdparty/*.a")
   set(_merged "${CMAKE_BINARY_DIR}/libopennodal_all.a")
+  set(_object "${CMAKE_BINARY_DIR}/opennodal_all.o")
+  if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
+    set(_target "${CMAKE_OSX_ARCHITECTURES}-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET}-simulator")
+  else()
+    set(_target "${CMAKE_OSX_ARCHITECTURES}-apple-ios${CMAKE_OSX_DEPLOYMENT_TARGET}")
+  endif()
   add_custom_command(OUTPUT "${_merged}"
-    COMMAND xcrun libtool -static -no_warning_for_no_symbols -o "${_merged}" $<TARGET_FILE:opennodal_core> ${_ocv_archives}
+    COMMAND ${CMAKE_CXX_COMPILER} -target ${_target} -isysroot "${CMAKE_OSX_SYSROOT}" -r -nostdlib -o "${_object}"
+            "-Wl,-force_load,$<TARGET_FILE:opennodal_core>" ${_ocv_archives} "-Wl,-exported_symbol,_os_*"
+    COMMAND ${CMAKE_COMMAND} -E rm -f "${_merged}"
+    COMMAND xcrun libtool -static -o "${_merged}" "${_object}"
     DEPENDS opennodal_core ${_ocv_archives}
-    COMMENT "Merging core and OpenCV into libopennodal_all.a")
+    COMMENT "Merging core and OpenCV into libopennodal_all.a"
+    VERBATIM)
   add_custom_target(opennodal_all ALL DEPENDS "${_merged}")
 endif()
 
