@@ -1,0 +1,27 @@
+OpenNodal turns your phone into a 360° camera. Follow the targets, and it takes the photos and stitches them into one sphere you can look around in. Everything happens on your phone.
+
+SHOOT
+• Aim at a target and hold still: the photo takes itself.
+• A map shows what you have and what is missing. If you leave a gap, OpenNodal points you back to it.
+• Focus, exposure and white balance are locked for the whole sphere, so the photos match.
+• Finish whenever you like. A partial sphere works too.
+
+STITCH
+• Your phone does the work, with no upload and no waiting for a server.
+• Spheres are 8192 × 4096 pixels, or up to 16K on phones with 8 GB of memory or more.
+• The motion sensors help line up the photos, and hidden seams blend them together.
+
+LOOK AND SHARE
+• Look around inside your sphere, and zoom in.
+• Browse your spheres as flat panoramas or as little planets.
+• Save or share a standard 360° JPEG that Google Photos and other 360° viewers can open.
+• Delete the original photos when you need the space, and keep the sphere.
+
+PRIVATE
+• No account, no ads, no tracking.
+• The app has no internet permission. Your photos leave the phone only when you share them.
+
+FOR THE BEST RESULT
+Turn the phone around its own lens, not around yourself. Close objects shift between photos, so give them some distance. Your first spheres work best outdoors or in a large room.
+
+OpenNodal needs a phone with a gyroscope. It is open source: github.com/shaeberling/opennodal
