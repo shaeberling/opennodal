@@ -170,6 +170,16 @@ kotlin {
             // The core is C++ (OpenCV too); the archive cannot pull in libc++.
             linkerOpts('-lc++')
         }
+        // Apple wants the privacy manifest in every bundle whose code uses a listed
+        // API, so the framework carries the app's. Before Xcode signs it.
+        target.binaries.withType(org.jetbrains.kotlin.gradle.plugin.mpp.Framework).configureEach { framework ->
+            def manifest = rootProject.file('iosApp/OpenNodal/PrivacyInfo.xcprivacy')
+            def bundle = framework.outputFile
+            framework.linkTaskProvider.configure {
+                inputs.file(manifest).withPathSensitivity(PathSensitivity.NONE)
+                doLast { new File(bundle, manifest.name).bytes = manifest.bytes }
+            }
+        }
     }
 
     sourceSets {

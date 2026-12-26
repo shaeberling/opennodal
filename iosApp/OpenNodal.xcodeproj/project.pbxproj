@@ -10,6 +10,7 @@
 		B1000001000000000000001 /* main.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000002000000000000001 /* main.swift */; };
 		B1000001000000000000002 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1000002000000000000002 /* AppDelegate.swift */; };
 		B1000001000000000000003 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = B1000002000000000000007 /* Assets.xcassets */; };
+		B1000001000000000000004 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = B1000002000000000000008 /* PrivacyInfo.xcprivacy */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -18,6 +19,7 @@
 		B1000002000000000000005 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		B1000002000000000000006 /* OpenNodal.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenNodal.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		B1000002000000000000007 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		B1000002000000000000008 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -46,6 +48,7 @@
 				B1000002000000000000002 /* AppDelegate.swift */,
 				B1000002000000000000005 /* Info.plist */,
 				B1000002000000000000007 /* Assets.xcassets */,
+				B1000002000000000000008 /* PrivacyInfo.xcprivacy */,
 			);
 			path = OpenNodal;
 			sourceTree = "<group>";
@@ -120,6 +123,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B1000001000000000000003 /* Assets.xcassets in Resources */,
+				B1000001000000000000004 /* PrivacyInfo.xcprivacy in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -261,7 +265,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.saschah.opennodal;
 				PRODUCT_NAME = OpenNodal;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Debug;
 		};
@@ -289,7 +293,7 @@
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = com.saschah.opennodal;
 				PRODUCT_NAME = OpenNodal;
-				TARGETED_DEVICE_FAMILY = "1,2";
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};

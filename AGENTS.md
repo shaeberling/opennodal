@@ -127,6 +127,10 @@ the 8192-wide stitch, the viewer, and a save to the gallery.
   copy per name, a different one in debug and release. With Skia's, `cv::imread` fails on every photo
   ("could not read frames/0001.jpg"). So `core/CMakeLists.txt` links the core and OpenCV into one
   object that exports only `os_*`; check with `nm -gU libopennodal_all.a`. Test release builds too.
+- **The iOS privacy manifest goes in two bundles.** The App Store wants `PrivacyInfo.xcprivacy` in the
+  app and in `Shared.framework`, whose code calls `stat` (file timestamps). There is one source,
+  `iosApp/OpenNodal/PrivacyInfo.xcprivacy`; `shared/build.gradle` copies it into the framework. If the
+  app starts using another listed API (user defaults, free disk space, uptime), add it there.
 - **iOS image bitmaps must be immutable.** Compose wraps a Skia bitmap in a new Image on every
   draw call; a mutable one is copied and uploaded to the GPU each time. The viewer draws 6 × 64
   cells, so that was 50–120 ms of copying per frame and a memory kill. `skiaBitmap` in

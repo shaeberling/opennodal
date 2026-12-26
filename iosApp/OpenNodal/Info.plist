@@ -39,8 +39,6 @@
 	<string>OpenNodal uses the phone's orientation to guide each shot and to place it on the sphere.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>OpenNodal saves finished photo spheres to your photo library.</string>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>OpenNodal can record where a photo sphere was taken.</string>
 
 	<!-- Sessions are plain folders; Files can reach them. -->
 	<key>UIFileSharingEnabled</key>
@@ -50,10 +48,6 @@
 
 	<!-- Capture is defined in the phone's natural portrait frame. -->
 	<key>UISupportedInterfaceOrientations</key>
-	<array>
-		<string>UIInterfaceOrientationPortrait</string>
-	</array>
-	<key>UISupportedInterfaceOrientations~ipad</key>
 	<array>
 		<string>UIInterfaceOrientationPortrait</string>
 	</array>
